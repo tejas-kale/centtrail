@@ -1,31 +1,40 @@
+# Tests and unsigned builds on every push to main and every pull request (docs-only changes are skipped).
+# CI never signs or publishes: releases go out from the nightly TestFlight workflow or scripts/release.sh. See docs/ci.md.
 name: CI
 
 on:
   push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", ".scratch/**"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", ".scratch/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  test:
-    runs-on: macos-26
-    timeout-minutes: 60
+  apple:
+    name: Swift tests and app builds
+    # GitHub's Xcode 27 image (macOS 27, Apple Silicon). The code needs the iOS 26+ / macOS 26+ SDK.
+    runs-on: xcode-27
+    timeout-minutes: 45
     steps:
-      - name: Check out
-        uses: actions/checkout@v4
-
-      - name: Select Xcode
-        run: |
-          set -euo pipefail
-          # The macos-26 image's Xcode.app symlink is the newest installed Xcode.
-          # swift test builds the package for this Mac, and the package requires macOS 26.
-          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
-          xcodebuild -version
-          swift --version
-          mac_sdk="$(xcrun --sdk macosx --show-sdk-version)"
-          echo "macOS SDK ${mac_sdk}"
-          test "${mac_sdk%%.*}" -ge 26
-
-      - name: Test the package
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        run: xcodebuild -version && swift --version
+      - name: swift test
         run: swift test
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate the Xcode project
+        working-directory: Apps
+        run: xcodegen generate
+      - name: Build the Mac app (unsigned)
+        run: xcodebuild -project Apps/Centtrail.xcodeproj -scheme CenttrailMac -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO build -quiet
+      - name: Build the iOS app (unsigned, simulator)
+        run: xcodebuild -project Apps/Centtrail.xcodeproj -scheme CenttrailIOS -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build -quiet
