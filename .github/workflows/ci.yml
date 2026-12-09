@@ -35,6 +35,6 @@ jobs:
         working-directory: Apps
         run: xcodegen generate
       - name: Build the Mac app (unsigned)
-        run: xcodebuild -project Apps/Centtrail.xcodeproj -scheme CenttrailMac -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO build -quiet
+        run: xcodebuild -project Apps/Centtrail.xcodeproj -scheme CenttrailMac -destination 'generic/platform=macOS' -skipMacroValidation CODE_SIGNING_ALLOWED=NO build -quiet
       - name: Build the iOS app (unsigned, simulator)
-        run: xcodebuild -project Apps/Centtrail.xcodeproj -scheme CenttrailIOS -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build -quiet
+        run: xcodebuild -project Apps/Centtrail.xcodeproj -scheme CenttrailIOS -destination 'generic/platform=iOS Simulator' -skipMacroValidation CODE_SIGNING_ALLOWED=NO build -quiet
