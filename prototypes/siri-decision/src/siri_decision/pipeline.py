@@ -37,21 +37,21 @@ def _build_decision_questions(
     questions: dict[str, dict[str, Any]] = {
         "answerable": {
             "type": "noul",
-            "question": "Is this a spending or budget question that a personal expense ledger can answer?",
+            "instructions": "Is this a spending or budget question that a personal expense ledger can answer?",
         },
         "measure": {
             "type": "choice",
-            "question": "Which measure is the user asking for?",
+            "instructions": "Which measure is the user asking for?",
             "options": ["total", "count", "average", "list", "budget_left"],
         },
         "group_by": {
             "type": "choice",
-            "question": "How should the results be grouped?",
+            "instructions": "How should the results be grouped?",
             "options": ["none", "category", "payee", "account", "month"],
         },
         "period_type": {
             "type": "choice",
-            "question": "What time period does the question ask about?",
+            "instructions": "What time period does the question ask about?",
             "options": [
                 "this_month",
                 "last_month",
@@ -63,25 +63,25 @@ def _build_decision_questions(
         },
         "category": {
             "type": "choice",
-            "question": "Which spending category filter applies, if any?",
+            "instructions": "Which spending category filter applies, if any?",
             "options": ["none", *categories],
         },
         "currency": {
             "type": "choice",
-            "question": "Which currency should be queried?",
+            "instructions": "Which currency should be queried?",
             "options": ["EUR", "INR", "both"],
         },
     }
     if payee_shortlist:
         questions["payee"] = {
             "type": "choice",
-            "question": "Which payee filter applies, if any?",
+            "instructions": "Which payee filter applies, if any?",
             "options": ["none", *payee_shortlist],
         }
     if account_shortlist:
         questions["account"] = {
             "type": "choice",
-            "question": "Which account filter applies, if any?",
+            "instructions": "Which account filter applies, if any?",
             "options": ["none", *account_shortlist],
         }
     return questions
@@ -147,7 +147,7 @@ class SpendingDecisionPipeline:
         answers = decision_response.answers
 
         answerable = answers.get("answerable")
-        if answerable is not None and not bool(answerable.value):
+        if answerable is None or not bool(answerable.value):
             return PipelineOutcome(
                 question=question,
                 status="unanswerable",
@@ -190,6 +190,27 @@ class SpendingDecisionPipeline:
         raw_account = str(answers["account"].value) if "account" in answers else "none"
         accounts_filter = [] if raw_account == "none" else [raw_account]
 
+        if measure == "budget_left" and (
+            period_type != "this_month"
+            or group_by is not None
+            or payees_filter
+            or accounts_filter
+        ):
+            return PipelineOutcome(
+                question=question,
+                status="follow_up",
+                spec=None,
+                decisions=answers,
+                verification=None,
+                answer=None,
+                follow_up=(
+                    "Monthly budgets are tracked per category for the current month only. "
+                    "Would you like to check this month's budget instead?"
+                ),
+                result=None,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+            )
+
         period_obj = resolve_period(period_type, question, ref_date)
         if period_type in ("last_n_days", "named_month") and period_obj is None:
             return PipelineOutcome(
@@ -219,7 +240,7 @@ class SpendingDecisionPipeline:
             limit=limit,
         )
 
-        # Final noul verification: does the assembled spec match the user's request?
+        # Final noul verification: fail closed unless decisively yes.
         verify_state = (
             f"Today's date: {ref_date.isoformat()}\n"
             f"User question: {question}\n"
@@ -230,14 +251,18 @@ class SpendingDecisionPipeline:
             questions={
                 "spec_matches": {
                     "type": "noul",
-                    "question": "Does this query spec accurately match the user's question?",
+                    "instructions": "Does this query spec accurately match the user's question?",
                 }
             },
         )
         verification = verify_response.answers.get("spec_matches")
-        if verification is not None and (
-            not bool(verification.value) or verification.probabilities.get("yes", 1.0) < 0.5
-        ):
+        is_verified = (
+            verification is not None
+            and bool(verification.value) is True
+            and verification.probabilities.get("yes", 0.0) >= 0.5
+            and verification.top_two_margin() >= self.tie_margin
+        )
+        if not is_verified:
             return PipelineOutcome(
                 question=question,
                 status="follow_up",
@@ -253,7 +278,7 @@ class SpendingDecisionPipeline:
         result: QueryResult | None = None
         formatted: str | None = None
         if execute and self.ledger is not None:
-            result = self.ledger.execute_spec(spec)
+            result = self.ledger.execute_spec(spec, current_month=ref_date.strftime("%Y-%m"))
             formatted = format_answer(spec, result)
 
         return PipelineOutcome(

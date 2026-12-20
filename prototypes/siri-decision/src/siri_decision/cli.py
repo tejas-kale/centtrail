@@ -4,14 +4,20 @@ import argparse
 import datetime as dt
 import json
 import sys
-from pathlib import Path
 
 from siri_decision.client import (
     DEFAULT_BRIDGE_URL,
+    DEFAULT_GLICLASS_MODEL,
+    DEFAULT_GLICLASS_URL,
     BridgeUnavailableError,
     DecisionBridgeClient,
 )
-from siri_decision.eval_runner import DEFAULT_EVAL_DATASET, load_eval_dataset, run_evaluation
+from siri_decision.eval_runner import (
+    DEFAULT_EVAL_DATASET,
+    EvaluationReport,
+    load_eval_dataset,
+    run_evaluation,
+)
 from siri_decision.ledger_query import LedgerMetadata, ReadOnlyLedger
 from siri_decision.pipeline import DEFAULT_TIE_MARGIN, SpendingDecisionPipeline
 from siri_decision.shortlist import PayeeInfo
@@ -24,19 +30,62 @@ from siri_decision.standin_server import (
 )
 
 
-def _make_client(bridge_url: str, standin: bool) -> DecisionBridgeClient:
+def _make_client(
+    bridge_url: str | None,
+    *,
+    provider: str = "decision-bridge",
+    standin: bool = False,
+    model_name: str | None = None,
+) -> DecisionBridgeClient:
     if standin:
         return DecisionBridgeClient(
-            base_url=bridge_url,
+            base_url=bridge_url or DEFAULT_BRIDGE_URL,
             transport=make_inprocess_transport(RuleDecisionBackend()),
         )
-    return DecisionBridgeClient(base_url=bridge_url)
+    if provider == "gliclass":
+        return DecisionBridgeClient(
+            base_url=bridge_url or DEFAULT_GLICLASS_URL,
+            include_bridge_header=False,
+            model_name=model_name or DEFAULT_GLICLASS_MODEL,
+        )
+    return DecisionBridgeClient(
+        base_url=bridge_url or DEFAULT_BRIDGE_URL,
+        include_bridge_header=True,
+        model_name=model_name,
+    )
+
+
+def _metadata_from_dataset(dataset: dict) -> LedgerMetadata:
+    return LedgerMetadata(
+        categories=dataset["metadata"]["categories"],
+        payees=[
+            PayeeInfo(name=p["name"], aliases=tuple(p.get("aliases", [])))
+            for p in dataset["metadata"]["payees"]
+        ],
+        accounts=dataset["metadata"]["accounts"],
+    )
+
+
+def format_comparison(
+    primary_label: str,
+    primary: EvaluationReport,
+    fallback_label: str,
+    fallback: EvaluationReport,
+) -> str:
+    lines = [
+        f"Comparison across {primary.total_cases} questions:",
+        f"  {primary_label:28s}: {primary.exact_matches}/{primary.total_cases} "
+        f"({primary.overall_accuracy * 100:.1f}%), median {primary.median_latency_ms:.2f} ms",
+        f"  {fallback_label:28s}: {fallback.exact_matches}/{fallback.total_cases} "
+        f"({fallback.overall_accuracy * 100:.1f}%), median {fallback.median_latency_ms:.2f} ms",
+    ]
+    return "\n".join(lines)
 
 
 def _cmd_ask(args: argparse.Namespace) -> int:
     today = dt.date.fromisoformat(args.today) if args.today else dt.date.today()
-    ledger = ReadOnlyLedger(args.ledger)
-    client = _make_client(args.bridge_url, args.standin)
+    ledger = ReadOnlyLedger(args.ledger, mcp_binary=args.mcp_binary)
+    client = _make_client(args.bridge_url, provider=args.provider, standin=args.standin)
     pipeline = SpendingDecisionPipeline(client=client, ledger=ledger, tie_margin=args.tie_margin)
     try:
         outcome = pipeline.ask(args.question, today=today, execute=True)
@@ -74,23 +123,60 @@ def _cmd_ask(args: argparse.Namespace) -> int:
 
 def _cmd_eval(args: argparse.Namespace) -> int:
     dataset = load_eval_dataset(args.dataset)
-    meta = LedgerMetadata(
-        categories=dataset["metadata"]["categories"],
-        payees=[
-            PayeeInfo(name=p["name"], aliases=tuple(p.get("aliases", [])))
-            for p in dataset["metadata"]["payees"]
-        ],
-        accounts=dataset["metadata"]["accounts"],
-    )
-    client = _make_client(args.bridge_url, args.standin)
+    meta = _metadata_from_dataset(dataset)
+    client = _make_client(args.bridge_url, provider=args.provider, standin=args.standin)
     pipeline = SpendingDecisionPipeline(client=client, metadata=meta, tie_margin=args.tie_margin)
     today = dt.date.fromisoformat(dataset["reference_date"])
     try:
         report = run_evaluation(pipeline=pipeline, cases=dataset["cases"], today=today)
     except BridgeUnavailableError as exc:
-        print(f"Decision bridge is not running ({exc}).", file=sys.stderr)
+        print(f"Decision server is not running ({exc}).", file=sys.stderr)
         return 2
     print(report.format_text())
+    return 0
+
+
+def _cmd_compare(args: argparse.Namespace) -> int:
+    dataset = load_eval_dataset(args.dataset)
+    meta = _metadata_from_dataset(dataset)
+    today = dt.date.fromisoformat(dataset["reference_date"])
+
+    primary_client = _make_client(
+        args.primary_url, provider="decision-bridge", standin=args.standin
+    )
+    fallback_client = _make_client(
+        args.fallback_url,
+        provider="gliclass",
+        standin=args.standin,
+        model_name=args.gliclass_model,
+    )
+    try:
+        primary_report = run_evaluation(
+            pipeline=SpendingDecisionPipeline(
+                client=primary_client, metadata=meta, tie_margin=args.tie_margin
+            ),
+            cases=dataset["cases"],
+            today=today,
+        )
+        fallback_report = run_evaluation(
+            pipeline=SpendingDecisionPipeline(
+                client=fallback_client, metadata=meta, tie_margin=args.tie_margin
+            ),
+            cases=dataset["cases"],
+            today=today,
+        )
+    except BridgeUnavailableError as exc:
+        print(f"Comparison server is not running ({exc}).", file=sys.stderr)
+        return 2
+
+    print(
+        format_comparison(
+            "decision-bridge (Nemotron)",
+            primary_report,
+            f"gliclass ({args.gliclass_model})",
+            fallback_report,
+        )
+    )
     return 0
 
 
@@ -120,7 +206,14 @@ def build_parser() -> argparse.ArgumentParser:
     ask_p = sub.add_parser("ask", help="Answer a single spoken question against a ledger copy.")
     ask_p.add_argument("question", help="Spoken spending question.")
     ask_p.add_argument("--ledger", required=True, help="Path to a Centtrail SQLite ledger copy.")
-    ask_p.add_argument("--bridge-url", default=DEFAULT_BRIDGE_URL, help="Loopback URL for decision-bridge.")
+    ask_p.add_argument("--mcp-binary", default=None, help="Optional path to centtrail-mcp executable.")
+    ask_p.add_argument(
+        "--provider",
+        choices=("decision-bridge", "gliclass"),
+        default="decision-bridge",
+        help="Local System One server provider.",
+    )
+    ask_p.add_argument("--bridge-url", default=None, help="Loopback URL for the decision server.")
     ask_p.add_argument("--standin", action="store_true", help="Use in-process rule stand-in instead of HTTP bridge.")
     ask_p.add_argument("--today", default=None, help="Override reference date (YYYY-MM-DD).")
     ask_p.add_argument("--tie-margin", type=float, default=DEFAULT_TIE_MARGIN, help="Minimum top-2 probability margin.")
@@ -130,10 +223,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     eval_p = sub.add_parser("eval", help="Run the evaluation question set and report accuracy and latency.")
     eval_p.add_argument("--dataset", default=str(DEFAULT_EVAL_DATASET), help="Path to eval_questions.json.")
-    eval_p.add_argument("--bridge-url", default=DEFAULT_BRIDGE_URL, help="Loopback URL for decision-bridge.")
+    eval_p.add_argument(
+        "--provider",
+        choices=("decision-bridge", "gliclass"),
+        default="decision-bridge",
+        help="Local System One server provider.",
+    )
+    eval_p.add_argument("--bridge-url", default=None, help="Loopback URL for the decision server.")
     eval_p.add_argument("--standin", action="store_true", help="Use in-process rule stand-in instead of HTTP bridge.")
     eval_p.add_argument("--tie-margin", type=float, default=DEFAULT_TIE_MARGIN, help="Minimum top-2 probability margin.")
     eval_p.set_defaults(func=_cmd_eval)
+
+    cmp_p = sub.add_parser(
+        "compare",
+        help="Compare decision-bridge (Nemotron) and a local knowledgator/gliclass-v4-edge sample server.",
+    )
+    cmp_p.add_argument("--dataset", default=str(DEFAULT_EVAL_DATASET), help="Path to eval_questions.json.")
+    cmp_p.add_argument("--primary-url", default=DEFAULT_BRIDGE_URL, help="Loopback URL for decision-bridge.")
+    cmp_p.add_argument("--fallback-url", default=DEFAULT_GLICLASS_URL, help="Loopback URL for GLiClass server.")
+    cmp_p.add_argument("--gliclass-model", default=DEFAULT_GLICLASS_MODEL, help="GLiClass model ID.")
+    cmp_p.add_argument("--standin", action="store_true", help="Use in-process stand-in for offline smoke testing.")
+    cmp_p.add_argument("--tie-margin", type=float, default=DEFAULT_TIE_MARGIN, help="Minimum top-2 probability margin.")
+    cmp_p.set_defaults(func=_cmd_compare)
 
     srv_p = sub.add_parser("serve-standin", help="Run a loopback-only decision-bridge stand-in server.")
     srv_p.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default: 127.0.0.1).")

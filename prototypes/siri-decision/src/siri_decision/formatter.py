@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from siri_decision.ledger_query import QueryResult
+from siri_decision.ledger_query import SUPPORTED_CURRENCIES, QueryResult
 from siri_decision.spec import QuerySpec
 
 
@@ -44,6 +44,11 @@ def format_answer(spec: QuerySpec, result: QueryResult) -> str:
             budget = format_money(int(row["budget_cents"]), row["currency"])
             parts.append(f"{row['category']} has {rem} left this month ({spent} spent of {budget})")
         return "; ".join(parts) + "."
+
+    if spec.measure == "total" and spec.group_by is None and spec.currency == "both":
+        by_currency = {row["currency"]: int(row["total_cents"]) for row in result.rows}
+        amounts = [format_money(by_currency.get(code, 0), code) for code in SUPPORTED_CURRENCIES]
+        return f"You spent {' and '.join(amounts)} {scope}."
 
     if not result.rows:
         return f"No matching spending entries were found {scope}."

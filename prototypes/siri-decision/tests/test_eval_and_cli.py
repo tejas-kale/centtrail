@@ -72,6 +72,9 @@ class EvalAndCliTests(unittest.TestCase):
             eval_exit = main(["eval", "--standin"])
             self.assertEqual(eval_exit, 0)
 
+            compare_exit = main(["compare", "--standin"])
+            self.assertEqual(compare_exit, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

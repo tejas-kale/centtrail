@@ -141,6 +141,54 @@ class DecisionBridgeClientTests(unittest.TestCase):
         with self.assertRaises(BridgeProtocolError):
             client.decide(state="x", questions={})
 
+    def test_raises_protocol_error_on_empty_or_incomplete_answers(self) -> None:
+        def empty_answers(method, url, headers, body, timeout):
+            return 200, {}, b'{"model": "test", "answers": {}}'
+
+        client = DecisionBridgeClient(base_url="http://127.0.0.1:47616", transport=empty_answers)
+        with self.assertRaises(BridgeProtocolError):
+            client.decide(
+                state="x",
+                questions={"spec_matches": {"type": "noul", "instructions": "Does it match?"}},
+            )
+
+    def test_adapts_gliclass_and_decide_example_response_shapes(self) -> None:
+        def gliclass_transport(method, url, headers, body, timeout):
+            self.assertNotIn("X-Decision-Bridge", headers)
+            payload = {
+                "model": "knowledgator/gliclass-v4-edge",
+                "answers": {
+                    "answerable": {
+                        "noul": 0.91,
+                        "confidence": 0.91,
+                        "probabilities": {"true": 0.91, "false": 0.09},
+                    },
+                    "measure": {
+                        "choice": "total",
+                        "confidence": 0.87,
+                        "probabilities": {"total": 0.87, "count": 0.13},
+                    },
+                },
+            }
+            return 200, {}, json.dumps(payload).encode("utf-8")
+
+        client = DecisionBridgeClient(
+            base_url="http://127.0.0.1:8080",
+            transport=gliclass_transport,
+            include_bridge_header=False,
+            model_name="knowledgator/gliclass-v4-edge",
+        )
+        resp = client.decide(
+            state="How much did I spend?",
+            questions={
+                "answerable": {"type": "noul", "instructions": "Answerable?"},
+                "measure": {"type": "choice", "instructions": "Measure?", "options": ["total", "count"]},
+            },
+        )
+        self.assertTrue(resp.answers["answerable"].value)
+        self.assertAlmostEqual(resp.answers["answerable"].probabilities["yes"], 0.91)
+        self.assertEqual(resp.answers["measure"].value, "total")
+
 
 if __name__ == "__main__":
     unittest.main()

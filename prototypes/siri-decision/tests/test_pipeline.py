@@ -8,7 +8,11 @@ from pathlib import Path
 from siri_decision.client import DecisionBridgeClient
 from siri_decision.ledger_query import ReadOnlyLedger
 from siri_decision.pipeline import SpendingDecisionPipeline
-from siri_decision.standin_server import RuleDecisionBackend, make_inprocess_transport
+from siri_decision.standin_server import (
+    MLXDecisionBackend,
+    RuleDecisionBackend,
+    make_inprocess_transport,
+)
 from tests.test_ledger_and_formatter import create_sample_ledger
 
 
@@ -126,6 +130,71 @@ class PipelineTests(unittest.TestCase):
         self.assertIsNone(outcome.spec)
         self.assertIsNone(outcome.result)
         self.assertIsNotNone(outcome.follow_up)
+
+    def test_final_verification_fails_closed_on_narrow_yes_margin(self) -> None:
+        def narrow_verify_backend(state: str, questions: dict) -> dict:
+            if "spec_matches" in questions:
+                return {
+                    "model": "fake",
+                    "answers": {
+                        "spec_matches": {
+                            "type": "noul",
+                            "value": True,
+                            "probabilities": {"yes": 0.51, "no": 0.49},
+                            "confidence": 0.51,
+                        }
+                    },
+                    "usage": {},
+                }
+            return RuleDecisionBackend().decide(state, questions)
+
+        client = DecisionBridgeClient(transport=make_inprocess_transport(narrow_verify_backend))
+        pipeline = SpendingDecisionPipeline(client=client, ledger=self.ledger, tie_margin=0.15)
+        outcome = pipeline.ask("How much did I spend on groceries this month?", today=self.today)
+        self.assertEqual(outcome.status, "follow_up")
+        self.assertIsNone(outcome.answer)
+        self.assertIsNone(outcome.result)
+
+    def test_budget_for_last_month_returns_follow_up_instead_of_current_month(self) -> None:
+        backend = RuleDecisionBackend()
+        client = DecisionBridgeClient(transport=make_inprocess_transport(backend))
+        pipeline = SpendingDecisionPipeline(client=client, ledger=self.ledger)
+        outcome = pipeline.ask("How much budget was left for groceries last month?", today=self.today)
+        self.assertEqual(outcome.status, "follow_up")
+        self.assertIsNone(outcome.answer)
+        self.assertIsNone(outcome.result)
+        assert outcome.follow_up is not None
+        self.assertIn("current month", outcome.follow_up.lower())
+
+    def test_mlx_backend_runs_decide_example_and_adapts_probability_maps(self) -> None:
+        model_dir = Path(self.tmpdir.name) / "fake-mlx-model"
+        model_dir.mkdir()
+        (model_dir / "decide_example.py").write_text(
+            "def decide(request):\n"
+            "    out = {}\n"
+            "    for name, q in request['questions'].items():\n"
+            "        assert 'instructions' in q\n"
+            "        if q['type'] == 'noul':\n"
+            "            out[name] = {'yes': 0.95, 'no': 0.05}\n"
+            "        else:\n"
+            "            opts = q['options']\n"
+            "            out[name] = {opt: (0.9 if i == 0 else 0.1 / max(len(opts) - 1, 1)) for i, opt in enumerate(opts)}\n"
+            "    return out\n",
+            encoding="utf-8",
+        )
+        backend = MLXDecisionBackend(model_id=str(model_dir))
+        self.assertFalse(backend.loaded)
+        resp = backend.decide(
+            state="User question: test",
+            questions={
+                "answerable": {"type": "noul", "instructions": "Answerable?"},
+                "measure": {"type": "choice", "instructions": "Measure?", "options": ["total", "count"]},
+            },
+        )
+        self.assertTrue(backend.loaded)
+        self.assertTrue(resp["answers"]["answerable"]["value"])
+        self.assertEqual(resp["answers"]["measure"]["value"], "total")
+        self.assertAlmostEqual(resp["answers"]["measure"]["probabilities"]["total"], 0.9)
 
 
 if __name__ == "__main__":

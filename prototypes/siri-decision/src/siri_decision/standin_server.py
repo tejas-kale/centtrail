@@ -4,15 +4,17 @@ import importlib.util
 import json
 import math
 import re
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from siri_decision.client import (
     BRIDGE_HEADER_NAME,
     BRIDGE_HEADER_VALUE,
     TransportFunc,
+    adapt_systemone_answer,
     validate_loopback_url,
 )
 from siri_decision.dates import MONTH_NAMES
@@ -202,7 +204,6 @@ class RuleDecisionBackend:
                 scores["none"] = 4.0
 
         elif name in ("payee", "account"):
-            # Shortlist already matched candidates from the question; pick highest-overlap candidate.
             non_none = [opt for opt in options if opt != "none"]
             if non_none:
                 scores[non_none[0]] = 4.0
@@ -219,23 +220,43 @@ class RuleDecisionBackend:
         }
 
 
-class MLXDecisionBackend:
-    """Runs pratikgx/NVIDIA-Nemotron-3.5-Decision-8B-mlx-4bit via NVIDIA's decision_utils.py.
+def _normalize_question_for_decide_example(q_def: dict[str, Any]) -> dict[str, Any]:
+    """Ensure every question carries the 'instructions' key expected by decide_example.py."""
+    normalized = dict(q_def)
+    if "instructions" not in normalized and "question" in normalized:
+        normalized["instructions"] = normalized.pop("question")
+    return normalized
 
-    Never uses mlx_lm.generate because causal masking gives wrong answers for this model.
+
+class MLXDecisionBackend:
+    """Runs pratikgx/NVIDIA-Nemotron-3.5-Decision-8B-mlx-4bit via its decide_example.py.
+
+    Uses the model repo's decide_example.py + decision_utils.py bidirectional forward pass
+    and never calls mlx_lm.generate (whose causal mask gives wrong answers for this model).
     """
 
     def __init__(self, model_id: str = DEFAULT_MLX_MODEL) -> None:
         self.model_id = model_id
         self._lock = threading.Lock()
         self._loaded = False
-        self._model: Any = None
-        self._tokenizer: Any = None
-        self._decision_utils: Any = None
+        self._runner_module: Any = None
 
     @property
     def loaded(self) -> bool:
         return self._loaded
+
+    def _resolve_model_dir(self) -> Path:
+        local = Path(self.model_id)
+        if local.exists():
+            return local
+        try:
+            from huggingface_hub import snapshot_download  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise RuntimeError(
+                "huggingface-hub is required to download the MLX model. "
+                "Install with: uv pip install -e '.[mlx]'"
+            ) from exc
+        return Path(snapshot_download(repo_id=self.model_id))
 
     def _ensure_loaded(self) -> None:
         if self._loaded:
@@ -243,41 +264,39 @@ class MLXDecisionBackend:
         with self._lock:
             if self._loaded:
                 return
-            try:
-                from huggingface_hub import snapshot_download  # type: ignore[import-not-found]
-                import mlx_lm  # type: ignore[import-not-found]
-            except ImportError as exc:
+            model_path = self._resolve_model_dir()
+            example_path = model_path / "decide_example.py"
+            if not example_path.exists():
                 raise RuntimeError(
-                    "MLX dependencies are not installed. Install with: uv pip install -e '.[mlx]'"
-                ) from exc
-
-            model_path = Path(self.model_id)
-            if not model_path.exists():
-                model_path = Path(snapshot_download(repo_id=self.model_id))
-
-            utils_path = model_path / "decision_utils.py"
-            if not utils_path.exists():
-                raise RuntimeError(
-                    f"Expected NVIDIA decision_utils.py inside {model_path}."
+                    f"Expected decide_example.py inside {model_path}."
                 )
-            spec = importlib.util.spec_from_file_location("decision_utils", utils_path)
-            if spec is None or spec.loader is None:
-                raise RuntimeError(f"Could not load decision_utils.py from {utils_path}.")
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
+            added_path = str(model_path)
+            inserted = False
+            if added_path not in sys.path:
+                sys.path.insert(0, added_path)
+                inserted = True
+            try:
+                spec = importlib.util.spec_from_file_location("nemotron_decide_example", example_path)
+                if spec is None or spec.loader is None:
+                    raise RuntimeError(f"Could not load decide_example.py from {example_path}.")
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+            finally:
+                if inserted and added_path in sys.path:
+                    sys.path.remove(added_path)
 
-            # Load weights + tokenizer through mlx_lm.load, then run forward passes through decision_utils.
-            self._model, self._tokenizer = mlx_lm.load(str(model_path))
-            self._decision_utils = module
+            if not hasattr(module, "decide") or not callable(module.decide):
+                raise RuntimeError(
+                    f"Loaded {example_path} does not expose a callable decide(request) function."
+                )
+            self._runner_module = module
             self._loaded = True
 
     def unload(self) -> None:
         with self._lock:
             if not self._loaded:
                 return
-            self._model = None
-            self._tokenizer = None
-            self._decision_utils = None
+            self._runner_module = None
             self._loaded = False
             try:
                 import gc
@@ -290,23 +309,38 @@ class MLXDecisionBackend:
 
     def decide(self, state: str, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
         self._ensure_loaded()
-        assert self._decision_utils is not None
-        if hasattr(self._decision_utils, "decide"):
-            raw_answers = self._decision_utils.decide(
-                self._model, self._tokenizer, state=state, questions=questions
-            )
-        else:
-            raise RuntimeError(
-                "Loaded decision_utils.py does not expose a 'decide' entry point."
-            )
+        assert self._runner_module is not None
+        request_payload = {
+            "state": state,
+            "questions": {
+                name: _normalize_question_for_decide_example(q_def)
+                for name, q_def in questions.items()
+            },
+        }
+        raw_result = self._runner_module.decide(request_payload)
+        raw_answers = raw_result["answers"] if isinstance(raw_result, dict) and "answers" in raw_result else raw_result
+        if not isinstance(raw_answers, dict):
+            raise RuntimeError("decide_example.decide(request) did not return a dict of answers.")
+
+        adapted: dict[str, dict[str, Any]] = {}
+        for name, q_def in questions.items():
+            if name not in raw_answers:
+                raise RuntimeError(f"decide_example.decide(request) omitted answer for {name!r}.")
+            ans = adapt_systemone_answer(name, q_def, raw_answers[name])
+            adapted[name] = {
+                "type": ans.question_type,
+                "value": ans.value,
+                "probabilities": ans.probabilities,
+                "confidence": ans.confidence,
+            }
         return {
             "model": self.model_id,
-            "answers": raw_answers,
+            "answers": adapted,
             "usage": {},
         }
 
 
-def make_inprocess_transport(backend: Any) -> TransportFunc:
+def make_inprocess_transport(backend: Any, *, require_bridge_header: bool = True) -> TransportFunc:
     """Adapt a backend (or callable(state, questions)->dict) into a loopback TransportFunc."""
 
     def transport(
@@ -317,7 +351,7 @@ def make_inprocess_transport(backend: Any) -> TransportFunc:
         timeout: float,
     ) -> tuple[int, dict[str, str], bytes]:
         validate_loopback_url(url)
-        if headers.get(BRIDGE_HEADER_NAME) != BRIDGE_HEADER_VALUE:
+        if require_bridge_header and headers.get(BRIDGE_HEADER_NAME) != BRIDGE_HEADER_VALUE:
             return 403, {"Content-Type": "application/json"}, b'{"error": "missing X-Decision-Bridge header"}'
         if method == "GET" and url.endswith("/health"):
             payload = {

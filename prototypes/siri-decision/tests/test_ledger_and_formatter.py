@@ -317,6 +317,100 @@ class LedgerQueryAndFormatterTests(unittest.TestCase):
         self.assertNotIn("DROP TABLE", sql)
         self.assertIn("REWE'; DROP TABLE entry; --", params)
 
+    def test_both_returns_two_totals_even_when_one_currency_has_zero_entries(self) -> None:
+        ledger = ReadOnlyLedger(self.db_path)
+        spec = QuerySpec(
+            measure="total",
+            currency="both",
+            group_by=None,
+            period={"start": "2026-11-01", "end": "2026-11-30"},
+            filters=QueryFilters(category=["Restaurants"]),
+        )
+        result = ledger.execute_spec(spec)
+        by_currency = {row["currency"]: row["total_cents"] for row in result.rows}
+        self.assertEqual(by_currency, {"EUR": 6000, "INR": 0})
+        sentence = format_answer(spec, result)
+        self.assertIn("€60.00", sentence)
+        self.assertIn("₹0.00", sentence)
+
+    def test_budget_left_rejects_wrong_period_and_unsupported_filters(self) -> None:
+        wrong_month = QuerySpec(
+            measure="budget_left",
+            currency="EUR",
+            group_by=None,
+            period={"start": "2026-11-01", "end": "2026-11-30"},
+            filters=QueryFilters(category=["Groceries"]),
+        )
+        with self.assertRaises(ValueError):
+            build_sql(wrong_month, current_month="2026-12")
+
+        with_payee = QuerySpec(
+            measure="budget_left",
+            currency="EUR",
+            group_by=None,
+            period={"start": "2026-12-01", "end": "2026-12-21"},
+            filters=QueryFilters(payee=["REWE"]),
+        )
+        with self.assertRaises(ValueError):
+            build_sql(with_payee, current_month="2026-12")
+
+    def test_load_metadata_paginates_beyond_500_payees(self) -> None:
+        conn = sqlite3.connect(str(self.db_path))
+        conn.executemany(
+            "INSERT INTO counterparty (id, name, default_category_id) VALUES (?, ?, ?)",
+            [(f"pay-extra-{i:04d}", f"Shop {i:04d}", "cat-groc") for i in range(550)]
+            + [("pay-zebra", "Zebra Market", "cat-groc")],
+        )
+        conn.commit()
+        conn.close()
+
+        ledger = ReadOnlyLedger(self.db_path)
+        meta = ledger.load_metadata()
+        names = {p.name for p in meta.payees}
+        self.assertGreaterEqual(len(names), 555)
+        self.assertIn("Zebra Market", names)
+
+    def test_read_only_limits_match_centtrail_mcp(self) -> None:
+        ledger = ReadOnlyLedger(self.db_path)
+        with self.assertRaises(ReadOnlyViolationError):
+            ledger.query_raw("SELECT 1" + (" " * 100_005))
+        with self.assertRaises(ReadOnlyViolationError):
+            ledger.query_raw("SELECT " + ", ".join(str(i) for i in range(105)))
+        with self.assertRaises(ReadOnlyViolationError):
+            ledger.query_raw("SELECT 1; SELECT 2")
+
+    def test_mcp_binary_path_executes_query_over_stdio_jsonrpc(self) -> None:
+        fake_mcp = Path(self.tmpdir.name) / "fake-centtrail-mcp"
+        fake_mcp.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    msg = json.loads(line)\n"
+            "    if 'id' not in msg:\n"
+            "        continue\n"
+            "    if msg['method'] == 'initialize':\n"
+            "        print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'protocolVersion': '2025-06-18'}}), flush=True)\n"
+            "    elif msg['method'] == 'tools/call':\n"
+            "        payload = json.dumps({'columns': ['currency', 'total_cents', 'entry_count'], 'rows': [['EUR', 8000, 2]], 'truncated': False})\n"
+            "        print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'content': [{'type': 'text', 'text': payload}], 'isError': False}}), flush=True)\n",
+            encoding="utf-8",
+        )
+        fake_mcp.chmod(0o755)
+
+        ledger = ReadOnlyLedger(self.db_path, mcp_binary=fake_mcp)
+        spec = QuerySpec(
+            measure="total",
+            currency="both",
+            group_by=None,
+            period={"start": "2026-12-01", "end": "2026-12-21"},
+            filters=QueryFilters(category=["Groceries"]),
+        )
+        result = ledger.execute_spec(spec)
+        self.assertEqual(
+            {r["currency"]: r["total_cents"] for r in result.rows},
+            {"EUR": 8000, "INR": 0},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
