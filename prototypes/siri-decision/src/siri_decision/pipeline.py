@@ -1,0 +1,269 @@
+from __future__ import annotations
+
+import datetime as dt
+import json
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from siri_decision.client import DecisionAnswer, DecisionBridgeClient
+from siri_decision.dates import extract_limit_and_sort, resolve_period
+from siri_decision.formatter import format_answer
+from siri_decision.ledger_query import LedgerMetadata, QueryResult, ReadOnlyLedger
+from siri_decision.shortlist import shortlist_accounts, shortlist_payees
+from siri_decision.spec import QueryFilters, QuerySpec
+
+DEFAULT_TIE_MARGIN = 0.15
+
+
+@dataclass(frozen=True)
+class PipelineOutcome:
+    question: str
+    status: str  # "answered" | "follow_up" | "unanswerable"
+    spec: QuerySpec | None
+    decisions: dict[str, DecisionAnswer]
+    verification: DecisionAnswer | None
+    answer: str | None
+    follow_up: str | None
+    result: QueryResult | None
+    latency_ms: float
+
+
+def _build_decision_questions(
+    categories: list[str],
+    payee_shortlist: list[str],
+    account_shortlist: list[str],
+) -> dict[str, dict[str, Any]]:
+    questions: dict[str, dict[str, Any]] = {
+        "answerable": {
+            "type": "noul",
+            "question": "Is this a spending or budget question that a personal expense ledger can answer?",
+        },
+        "measure": {
+            "type": "choice",
+            "question": "Which measure is the user asking for?",
+            "options": ["total", "count", "average", "list", "budget_left"],
+        },
+        "group_by": {
+            "type": "choice",
+            "question": "How should the results be grouped?",
+            "options": ["none", "category", "payee", "account", "month"],
+        },
+        "period_type": {
+            "type": "choice",
+            "question": "What time period does the question ask about?",
+            "options": [
+                "this_month",
+                "last_month",
+                "this_year",
+                "last_n_days",
+                "named_month",
+                "all_time",
+            ],
+        },
+        "category": {
+            "type": "choice",
+            "question": "Which spending category filter applies, if any?",
+            "options": ["none", *categories],
+        },
+        "currency": {
+            "type": "choice",
+            "question": "Which currency should be queried?",
+            "options": ["EUR", "INR", "both"],
+        },
+    }
+    if payee_shortlist:
+        questions["payee"] = {
+            "type": "choice",
+            "question": "Which payee filter applies, if any?",
+            "options": ["none", *payee_shortlist],
+        }
+    if account_shortlist:
+        questions["account"] = {
+            "type": "choice",
+            "question": "Which account filter applies, if any?",
+            "options": ["none", *account_shortlist],
+        }
+    return questions
+
+
+def _format_tie_follow_up(decision_name: str, answer: DecisionAnswer) -> str:
+    ranked = sorted(answer.probabilities.items(), key=lambda kv: kv[1], reverse=True)
+    first, second = ranked[0][0], ranked[1][0]
+    label = decision_name.replace("_", " ")
+    return f"Your question was close on {label}: did you mean '{first}' or '{second}'?"
+
+
+class SpendingDecisionPipeline:
+    """Turns a spoken question into a QuerySpec via decision-bridge and runs it read-only."""
+
+    def __init__(
+        self,
+        client: DecisionBridgeClient,
+        ledger: ReadOnlyLedger | None = None,
+        metadata: LedgerMetadata | None = None,
+        *,
+        tie_margin: float = DEFAULT_TIE_MARGIN,
+    ) -> None:
+        if ledger is None and metadata is None:
+            raise ValueError("Provide either a ReadOnlyLedger or LedgerMetadata.")
+        self.client = client
+        self.ledger = ledger
+        self._metadata = metadata
+        self.tie_margin = tie_margin
+
+    def _get_metadata(self) -> LedgerMetadata:
+        if self._metadata is not None:
+            return self._metadata
+        assert self.ledger is not None
+        return self.ledger.load_metadata()
+
+    def ask(
+        self,
+        question: str,
+        *,
+        today: dt.date | None = None,
+        execute: bool = True,
+    ) -> PipelineOutcome:
+        started = time.perf_counter()
+        ref_date = today or dt.date.today()
+        meta = self._get_metadata()
+
+        payee_shortlist = shortlist_payees(question, meta.payees)
+        account_shortlist = shortlist_accounts(question, meta.accounts)
+        questions = _build_decision_questions(
+            categories=meta.categories,
+            payee_shortlist=payee_shortlist,
+            account_shortlist=account_shortlist,
+        )
+
+        # Send only the question, reference date, and option lists — never ledger rows or SQL.
+        state = (
+            f"Today's date: {ref_date.isoformat()}\n"
+            f"User question: {question}\n"
+            f"Available currencies: EUR, INR (never combined)."
+        )
+        decision_response = self.client.decide(state=state, questions=questions)
+        answers = decision_response.answers
+
+        answerable = answers.get("answerable")
+        if answerable is not None and not bool(answerable.value):
+            return PipelineOutcome(
+                question=question,
+                status="unanswerable",
+                spec=None,
+                decisions=answers,
+                verification=None,
+                answer=None,
+                follow_up="I can only answer questions about your Centtrail spending and monthly budgets.",
+                result=None,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+            )
+
+        # Check tie margin across all choice decisions.
+        for name, ans in answers.items():
+            if ans.question_type == "choice" and ans.top_two_margin() < self.tie_margin:
+                return PipelineOutcome(
+                    question=question,
+                    status="follow_up",
+                    spec=None,
+                    decisions=answers,
+                    verification=None,
+                    answer=None,
+                    follow_up=_format_tie_follow_up(name, ans),
+                    result=None,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                )
+
+        measure = str(answers["measure"].value)
+        raw_group = str(answers["group_by"].value)
+        group_by = None if raw_group == "none" else raw_group
+        period_type = str(answers["period_type"].value)
+        currency = str(answers["currency"].value)
+
+        raw_category = str(answers["category"].value)
+        categories_filter = [] if raw_category == "none" else [raw_category]
+
+        raw_payee = str(answers["payee"].value) if "payee" in answers else "none"
+        payees_filter = [] if raw_payee == "none" else [raw_payee]
+
+        raw_account = str(answers["account"].value) if "account" in answers else "none"
+        accounts_filter = [] if raw_account == "none" else [raw_account]
+
+        period_obj = resolve_period(period_type, question, ref_date)
+        if period_type in ("last_n_days", "named_month") and period_obj is None:
+            return PipelineOutcome(
+                question=question,
+                status="follow_up",
+                spec=None,
+                decisions=answers,
+                verification=None,
+                answer=None,
+                follow_up="Which specific month or number of days did you want me to check?",
+                result=None,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+            )
+
+        sort, limit = extract_limit_and_sort(question, measure, group_by)
+        spec = QuerySpec(
+            measure=measure,
+            currency=currency,
+            group_by=group_by,
+            period=period_obj.to_dict() if period_obj is not None else None,
+            filters=QueryFilters(
+                category=categories_filter,
+                payee=payees_filter,
+                account=accounts_filter,
+            ),
+            sort=sort,
+            limit=limit,
+        )
+
+        # Final noul verification: does the assembled spec match the user's request?
+        verify_state = (
+            f"Today's date: {ref_date.isoformat()}\n"
+            f"User question: {question}\n"
+            f"Proposed query spec: {json.dumps(spec.to_dict(), sort_keys=True)}"
+        )
+        verify_response = self.client.decide(
+            state=verify_state,
+            questions={
+                "spec_matches": {
+                    "type": "noul",
+                    "question": "Does this query spec accurately match the user's question?",
+                }
+            },
+        )
+        verification = verify_response.answers.get("spec_matches")
+        if verification is not None and (
+            not bool(verification.value) or verification.probabilities.get("yes", 1.0) < 0.5
+        ):
+            return PipelineOutcome(
+                question=question,
+                status="follow_up",
+                spec=spec,
+                decisions=answers,
+                verification=verification,
+                answer=None,
+                follow_up="I'm not sure I understood the exact filter or time period. Could you rephrase your spending question?",
+                result=None,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+            )
+
+        result: QueryResult | None = None
+        formatted: str | None = None
+        if execute and self.ledger is not None:
+            result = self.ledger.execute_spec(spec)
+            formatted = format_answer(spec, result)
+
+        return PipelineOutcome(
+            question=question,
+            status="answered",
+            spec=spec,
+            decisions=answers,
+            verification=verification,
+            answer=formatted,
+            follow_up=None,
+            result=result,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+        )

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "centtrail-siri-decision"
+version = "0.1.0"
+description = "Local decision-model prototype for spoken Centtrail spending questions."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+mlx = [
+    "mlx>=0.20",
+    "mlx-lm>=0.20",
+    "huggingface-hub>=0.25",
+    "transformers>=4.46",
+]
+
+[project.scripts]
+siri-decision = "siri_decision.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
