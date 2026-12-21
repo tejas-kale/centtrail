@@ -1,0 +1,793 @@
+{
+  "reference_date": "2026-12-21",
+  "metadata": {
+    "categories": [
+      "Coffee",
+      "Groceries",
+      "Rent",
+      "Restaurants",
+      "Software",
+      "Transport",
+      "Travel",
+      "Utilities"
+    ],
+    "payees": [
+      {"name": "REWE", "aliases": ["REWE Markt"]},
+      {"name": "Edeka", "aliases": []},
+      {"name": "Amazon", "aliases": ["AMZN MKTP", "Amazon.de"]},
+      {"name": "Swiggy", "aliases": ["Bundl Technologies"]},
+      {"name": "Zomato", "aliases": []},
+      {"name": "Deutsche Bahn", "aliases": ["DB Vertrieb"]},
+      {"name": "Aldi", "aliases": []}
+    ],
+    "accounts": ["Cash", "HDFC Bank", "N26", "Revolut"]
+  },
+  "cases": [
+    {
+      "id": "q01",
+      "question": "How much did I spend on groceries this month?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "none",
+        "period_type": "this_month",
+        "category": "Groceries",
+        "payee": "none",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-12-01", "end": "2026-12-21"},
+        "filters": {"category": ["Groceries"], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q02",
+      "question": "How much did I spend on groceries last month?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "none",
+        "period_type": "last_month",
+        "category": "Groceries",
+        "payee": "none",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-11-01", "end": "2026-11-30"},
+        "filters": {"category": ["Groceries"], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q03",
+      "question": "What is my total EUR spending on restaurants this month?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "none",
+        "period_type": "this_month",
+        "category": "Restaurants",
+        "payee": "none",
+        "currency": "EUR"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "EUR",
+        "group_by": null,
+        "period": {"start": "2026-12-01", "end": "2026-12-21"},
+        "filters": {"category": ["Restaurants"], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q04",
+      "question": "How many rupees did I spend on travel this year?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "none",
+        "period_type": "this_year",
+        "category": "Travel",
+        "payee": "none",
+        "currency": "INR"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "INR",
+        "group_by": null,
+        "period": {"start": "2026-01-01", "end": "2026-12-21"},
+        "filters": {"category": ["Travel"], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q05",
+      "question": "How much did I spend at REWE in the last 7 days?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "none",
+        "period_type": "last_n_days",
+        "category": "none",
+        "payee": "REWE",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-12-15", "end": "2026-12-21"},
+        "filters": {"category": [], "payee": ["REWE"], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q06",
+      "question": "What did I pay AMZN MKTP this year?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "none",
+        "period_type": "this_year",
+        "category": "none",
+        "payee": "Amazon",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-01-01", "end": "2026-12-21"},
+        "filters": {"category": [], "payee": ["Amazon"], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q07",
+      "question": "How much did I spend at Swiggy in INR last month?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "none",
+        "period_type": "last_month",
+        "category": "none",
+        "payee": "Swiggy",
+        "currency": "INR"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "INR",
+        "group_by": null,
+        "period": {"start": "2026-11-01", "end": "2026-11-30"},
+        "filters": {"category": [], "payee": ["Swiggy"], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q08",
+      "question": "How much did I spend on utilities in October?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "none",
+        "period_type": "named_month",
+        "category": "Utilities",
+        "payee": "none",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-10-01", "end": "2026-10-31"},
+        "filters": {"category": ["Utilities"], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q09",
+      "question": "How much did I spend on rent in November 2025 in euros?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "none",
+        "period_type": "named_month",
+        "category": "Rent",
+        "payee": "none",
+        "currency": "EUR"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "EUR",
+        "group_by": null,
+        "period": {"start": "2025-11-01", "end": "2025-11-30"},
+        "filters": {"category": ["Rent"], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q10",
+      "question": "What is my all time spending on software?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "none",
+        "period_type": "all_time",
+        "category": "Software",
+        "payee": "none",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "both",
+        "group_by": null,
+        "period": null,
+        "filters": {"category": ["Software"], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q11",
+      "question": "How much budget is left for groceries this month?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "budget_left",
+        "group_by": "none",
+        "period_type": "this_month",
+        "category": "Groceries",
+        "payee": "none",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "budget_left",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-12-01", "end": "2026-12-21"},
+        "filters": {"category": ["Groceries"], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q12",
+      "question": "How much EUR budget is remaining in my restaurants allowance?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "budget_left",
+        "group_by": "none",
+        "period_type": "this_month",
+        "category": "Restaurants",
+        "payee": "none",
+        "currency": "EUR"
+      },
+      "expected_spec": {
+        "measure": "budget_left",
+        "currency": "EUR",
+        "group_by": null,
+        "period": {"start": "2026-12-01", "end": "2026-12-21"},
+        "filters": {"category": ["Restaurants"], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q13",
+      "question": "Check my remaining budget in INR this month",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "budget_left",
+        "group_by": "none",
+        "period_type": "this_month",
+        "category": "none",
+        "payee": "none",
+        "currency": "INR"
+      },
+      "expected_spec": {
+        "measure": "budget_left",
+        "currency": "INR",
+        "group_by": null,
+        "period": {"start": "2026-12-01", "end": "2026-12-21"},
+        "filters": {"category": [], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q14",
+      "question": "How many times did I buy coffee this month?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "count",
+        "group_by": "none",
+        "period_type": "this_month",
+        "category": "Coffee",
+        "payee": "none",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "count",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-12-01", "end": "2026-12-21"},
+        "filters": {"category": ["Coffee"], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q15",
+      "question": "Count my expenses at Edeka in the past 30 days",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "count",
+        "group_by": "none",
+        "period_type": "last_n_days",
+        "category": "none",
+        "payee": "Edeka",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "count",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-11-22", "end": "2026-12-21"},
+        "filters": {"category": [], "payee": ["Edeka"], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q16",
+      "question": "How many spending entries did I have on N26 last month?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "count",
+        "group_by": "none",
+        "period_type": "last_month",
+        "category": "none",
+        "payee": "none",
+        "account": "N26",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "count",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-11-01", "end": "2026-11-30"},
+        "filters": {"category": [], "payee": [], "account": ["N26"]},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q17",
+      "question": "What was my average spending on groceries this month in EUR?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "average",
+        "group_by": "none",
+        "period_type": "this_month",
+        "category": "Groceries",
+        "payee": "none",
+        "currency": "EUR"
+      },
+      "expected_spec": {
+        "measure": "average",
+        "currency": "EUR",
+        "group_by": null,
+        "period": {"start": "2026-12-01", "end": "2026-12-21"},
+        "filters": {"category": ["Groceries"], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q18",
+      "question": "Average expense at Zomato in rupees this year",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "average",
+        "group_by": "none",
+        "period_type": "this_year",
+        "category": "none",
+        "payee": "Zomato",
+        "currency": "INR"
+      },
+      "expected_spec": {
+        "measure": "average",
+        "currency": "INR",
+        "group_by": null,
+        "period": {"start": "2026-01-01", "end": "2026-12-21"},
+        "filters": {"category": [], "payee": ["Zomato"], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q19",
+      "question": "What is my average restaurant spend over the past two weeks?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "average",
+        "group_by": "none",
+        "period_type": "last_n_days",
+        "category": "none",
+        "payee": "none",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "average",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-12-08", "end": "2026-12-21"},
+        "filters": {"category": [], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q20",
+      "question": "Show my top 5 largest expenses this month",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "list",
+        "group_by": "none",
+        "period_type": "this_month",
+        "category": "none",
+        "payee": "none",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "list",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-12-01", "end": "2026-12-21"},
+        "filters": {"category": [], "payee": [], "account": []},
+        "sort": {"by": "amount", "direction": "desc"},
+        "limit": 5
+      }
+    },
+    {
+      "id": "q21",
+      "question": "List my last 3 groceries purchases in euros",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "list",
+        "group_by": "none",
+        "period_type": "this_month",
+        "category": "Groceries",
+        "payee": "none",
+        "currency": "EUR"
+      },
+      "expected_spec": {
+        "measure": "list",
+        "currency": "EUR",
+        "group_by": null,
+        "period": {"start": "2026-12-01", "end": "2026-12-21"},
+        "filters": {"category": ["Groceries"], "payee": [], "account": []},
+        "sort": {"by": "date", "direction": "desc"},
+        "limit": 3
+      }
+    },
+    {
+      "id": "q22",
+      "question": "Show recent expenses at Deutsche Bahn this year",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "list",
+        "group_by": "none",
+        "period_type": "this_year",
+        "category": "none",
+        "payee": "Deutsche Bahn",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "list",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-01-01", "end": "2026-12-21"},
+        "filters": {"category": [], "payee": ["Deutsche Bahn"], "account": []},
+        "sort": {"by": "date", "direction": "desc"},
+        "limit": null
+      }
+    },
+    {
+      "id": "q23",
+      "question": "Break down my spending by category this month",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "category",
+        "period_type": "this_month",
+        "category": "none",
+        "payee": "none",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "both",
+        "group_by": "category",
+        "period": {"start": "2026-12-01", "end": "2026-12-21"},
+        "filters": {"category": [], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q24",
+      "question": "Show spending by payee last month in EUR",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "payee",
+        "period_type": "last_month",
+        "category": "none",
+        "payee": "none",
+        "currency": "EUR"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "EUR",
+        "group_by": "payee",
+        "period": {"start": "2026-11-01", "end": "2026-11-30"},
+        "filters": {"category": [], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q25",
+      "question": "What did I spend per account this month?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "account",
+        "period_type": "this_month",
+        "category": "none",
+        "payee": "none",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "both",
+        "group_by": "account",
+        "period": {"start": "2026-12-01", "end": "2026-12-21"},
+        "filters": {"category": [], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q26",
+      "question": "Show my monthly spending on groceries this year",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "month",
+        "period_type": "this_year",
+        "category": "Groceries",
+        "payee": "none",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "both",
+        "group_by": "month",
+        "period": {"start": "2026-01-01", "end": "2026-12-21"},
+        "filters": {"category": ["Groceries"], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q27",
+      "question": "Spending by category in September in rupees",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "category",
+        "period_type": "named_month",
+        "category": "none",
+        "payee": "none",
+        "currency": "INR"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "INR",
+        "group_by": "category",
+        "period": {"start": "2026-09-01", "end": "2026-09-30"},
+        "filters": {"category": [], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q28",
+      "question": "How many expenses per category did I have last month?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "count",
+        "group_by": "category",
+        "period_type": "last_month",
+        "category": "none",
+        "payee": "none",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "count",
+        "currency": "both",
+        "group_by": "category",
+        "period": {"start": "2026-11-01", "end": "2026-11-30"},
+        "filters": {"category": [], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q29",
+      "question": "Average spending by month this year in EUR",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "average",
+        "group_by": "month",
+        "period_type": "this_year",
+        "category": "none",
+        "payee": "none",
+        "currency": "EUR"
+      },
+      "expected_spec": {
+        "measure": "average",
+        "currency": "EUR",
+        "group_by": "month",
+        "period": {"start": "2026-01-01", "end": "2026-12-21"},
+        "filters": {"category": [], "payee": [], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q30",
+      "question": "Total spent from HDFC Bank in the last 90 days",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "none",
+        "period_type": "last_n_days",
+        "category": "none",
+        "payee": "none",
+        "account": "HDFC Bank",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-09-23", "end": "2026-12-21"},
+        "filters": {"category": [], "payee": [], "account": ["HDFC Bank"]},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q31",
+      "question": "How much did I spend from Revolut on transport in January?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "none",
+        "period_type": "named_month",
+        "category": "Transport",
+        "payee": "none",
+        "account": "Revolut",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-01-01", "end": "2026-01-31"},
+        "filters": {"category": ["Transport"], "payee": [], "account": ["Revolut"]},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q32",
+      "question": "How much did I spend at Aldi in the last week?",
+      "expected_answerable": true,
+      "expected_decisions": {
+        "answerable": true,
+        "measure": "total",
+        "group_by": "none",
+        "period_type": "last_n_days",
+        "category": "none",
+        "payee": "Aldi",
+        "currency": "both"
+      },
+      "expected_spec": {
+        "measure": "total",
+        "currency": "both",
+        "group_by": null,
+        "period": {"start": "2026-12-15", "end": "2026-12-21"},
+        "filters": {"category": [], "payee": ["Aldi"], "account": []},
+        "sort": null,
+        "limit": null
+      }
+    },
+    {
+      "id": "q33",
+      "question": "What is the weather in Berlin tomorrow?",
+      "expected_answerable": false,
+      "expected_decisions": {
+        "answerable": false
+      },
+      "expected_spec": null
+    },
+    {
+      "id": "q34",
+      "question": "What is Apple's stock price today?",
+      "expected_answerable": false,
+      "expected_decisions": {
+        "answerable": false
+      },
+      "expected_spec": null
+    },
+    {
+      "id": "q35",
+      "question": "Set an alarm for 7 am tomorrow",
+      "expected_answerable": false,
+      "expected_decisions": {
+        "answerable": false
+      },
+      "expected_spec": null
+    }
+  ]
+}
