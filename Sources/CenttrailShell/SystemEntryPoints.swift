@@ -157,39 +157,6 @@ public struct AskSpendingIntent: AppIntent {
 }
 #endif
 
-public struct CenttrailShortcuts: AppShortcutsProvider {
-    public static var appShortcuts: [AppShortcut] {
-        AppShortcut(
-            intent: AddExpenseIntent(),
-            phrases: [
-                "Add expense in \(.applicationName)",
-                "Record an entry in \(.applicationName)",
-            ],
-            shortTitle: "Add expense",
-            systemImageName: "plus"
-        )
-        AppShortcut(
-            intent: RecordEntryIntent(),
-            phrases: [
-                "Quick entry in \(.applicationName)",
-                "Log expense in \(.applicationName)",
-            ],
-            shortTitle: "Record entry",
-            systemImageName: "mic.fill"
-        )
-        #if os(macOS)
-        AppShortcut(
-            intent: AskSpendingIntent(),
-            phrases: [
-                "Ask \(.applicationName)",
-                "Check spending in \(.applicationName)",
-            ],
-            shortTitle: "Ask spending",
-            systemImageName: "questionmark.bubble"
-        )
-        #endif
-    }
-}
-
-/// Exposes package intents and shortcuts to each signed app host.
+/// Exposes package intents to each signed app host.
+/// AppShortcutsProvider must live in each host app target so Xcode extracts autoShortcuts.
 public struct CenttrailAppIntentsPackage: AppIntentsPackage {}

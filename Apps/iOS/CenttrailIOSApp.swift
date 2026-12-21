@@ -18,3 +18,26 @@ struct HostAppIntentsPackage: AppIntentsPackage {
         [CenttrailAppIntentsPackage.self]
     }
 }
+
+struct CenttrailShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: AddExpenseIntent(),
+            phrases: [
+                "Add expense in \(.applicationName)",
+                "Record an entry in \(.applicationName)",
+            ],
+            shortTitle: "Add expense",
+            systemImageName: "plus"
+        )
+        AppShortcut(
+            intent: RecordEntryIntent(),
+            phrases: [
+                "Quick entry in \(.applicationName)",
+                "Log expense in \(.applicationName)",
+            ],
+            shortTitle: "Record entry",
+            systemImageName: "mic.fill"
+        )
+    }
+}

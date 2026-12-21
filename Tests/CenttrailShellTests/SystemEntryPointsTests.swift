@@ -38,9 +38,8 @@ struct SystemEntryPointsTests {
         #expect(try ledger.transactions().isEmpty)
     }
 
-    @Test func addExpenseIntentExposesForegroundBehaviorAndAppShortcut() {
+    @Test func addExpenseIntentExposesForegroundBehavior() {
         #expect(AddExpenseIntent.openAppWhenRun == true)
-        #expect(!CenttrailShortcuts.appShortcuts.isEmpty)
     }
 
     @MainActor
@@ -76,9 +75,8 @@ struct SystemEntryPointsTests {
         #expect(model.consumeStartListening() == false)
     }
 
-    @Test func recordEntryIntentNeverOpensAppAndIsRegisteredInAppShortcuts() {
+    @Test func recordEntryIntentNeverOpensApp() {
         #expect(RecordEntryIntent.openAppWhenRun == false)
-        #expect(CenttrailShortcuts.appShortcuts.count >= 2)
     }
 
     @Test func recordEntryIntentSavesKnownPayeeAndConfirmsDetails() async throws {
@@ -166,9 +164,36 @@ struct SystemEntryPointsTests {
     }
 
     #if os(macOS)
-    @Test func askSpendingIntentNeverOpensAppAndIsRegisteredInAppShortcuts() {
+    @Test func askSpendingIntentNeverOpensApp() {
         #expect(AskSpendingIntent.openAppWhenRun == false)
-        #expect(CenttrailShortcuts.appShortcuts.count >= 3)
+    }
+
+    @Test func appShortcutsProvidersLiveInHostAppTargetsOnly() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let packageSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("Sources/CenttrailShell/SystemEntryPoints.swift"),
+            encoding: .utf8
+        )
+        let macSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("Sources/CenttrailMac/CenttrailMain.swift"),
+            encoding: .utf8
+        )
+        let iosSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("Apps/iOS/CenttrailIOSApp.swift"),
+            encoding: .utf8
+        )
+
+        #expect(!packageSource.contains(": AppShortcutsProvider"))
+        #expect(macSource.contains(": AppShortcutsProvider"))
+        #expect(macSource.contains("AddExpenseIntent()"))
+        #expect(macSource.contains("RecordEntryIntent()"))
+        #expect(macSource.contains("AskSpendingIntent()"))
+        #expect(iosSource.contains(": AppShortcutsProvider"))
+        #expect(iosSource.contains("AddExpenseIntent()"))
+        #expect(iosSource.contains("RecordEntryIntent()"))
     }
 
     @Test func askSpendingIntentOpensLedgerReadOnlyAndReturnsOfflineMessageWhenBridgeUnavailable() async throws {
