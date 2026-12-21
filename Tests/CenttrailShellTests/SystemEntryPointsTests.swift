@@ -168,6 +168,34 @@ struct SystemEntryPointsTests {
         #expect(AskSpendingIntent.openAppWhenRun == false)
     }
 
+    @Test func appShortcutsProvidersLiveInHostAppTargetsOnly() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let packageSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("Sources/CenttrailShell/SystemEntryPoints.swift"),
+            encoding: .utf8
+        )
+        let macSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("Sources/CenttrailMac/CenttrailMain.swift"),
+            encoding: .utf8
+        )
+        let iosSource = try String(
+            contentsOf: repoRoot.appendingPathComponent("Apps/iOS/CenttrailIOSApp.swift"),
+            encoding: .utf8
+        )
+
+        #expect(!packageSource.contains(": AppShortcutsProvider"))
+        #expect(macSource.contains(": AppShortcutsProvider"))
+        #expect(macSource.contains("AddExpenseIntent()"))
+        #expect(macSource.contains("RecordEntryIntent()"))
+        #expect(macSource.contains("AskSpendingIntent()"))
+        #expect(iosSource.contains(": AppShortcutsProvider"))
+        #expect(iosSource.contains("AddExpenseIntent()"))
+        #expect(iosSource.contains("RecordEntryIntent()"))
+    }
+
     @Test func askSpendingIntentOpensLedgerReadOnlyAndReturnsOfflineMessageWhenBridgeUnavailable() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
