@@ -55,7 +55,7 @@ public struct RecordEntryIntent: AppIntent {
         title: "Entry",
         requestValueDialog: IntentDialog("What would you like to record?")
     )
-    public var text: String
+    public var text: String?
 
     public init() {}
 
@@ -64,8 +64,14 @@ public struct RecordEntryIntent: AppIntent {
     }
 
     public func perform() async throws -> some IntentResult & ProvidesDialog {
+        let entryText: String
+        if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            entryText = text
+        } else {
+            entryText = try await $text.requestValue(IntentDialog("What would you like to record?"))
+        }
         let (ledger, today) = try CaptureModel.openDefaultLedger()
-        let dialog = try await Self.record(text, in: ledger, today: today)
+        let dialog = try await Self.record(entryText, in: ledger, today: today)
         return .result(dialog: IntentDialog("\(dialog)"))
     }
 
@@ -115,7 +121,7 @@ public struct AskSpendingIntent: AppIntent {
         title: "Question",
         requestValueDialog: IntentDialog("What would you like to ask about your spending?")
     )
-    public var question: String
+    public var question: String?
 
     public init() {}
 
@@ -124,9 +130,17 @@ public struct AskSpendingIntent: AppIntent {
     }
 
     public func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
+        let askedQuestion: String
+        if let question, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            askedQuestion = question
+        } else {
+            askedQuestion = try await $question.requestValue(
+                IntentDialog("What would you like to ask about your spending?")
+            )
+        }
         let (ledger, today) = try CaptureModel.openDefaultLedgerReadOnly()
         let client = DecisionBridgeClient()
-        let response = try await Self.answer(question, in: ledger, today: today, client: client)
+        let response = try await Self.answer(askedQuestion, in: ledger, today: today, client: client)
         return .result(value: response, dialog: IntentDialog("\(response)"))
     }
 

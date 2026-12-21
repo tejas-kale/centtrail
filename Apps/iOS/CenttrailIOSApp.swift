@@ -6,6 +6,10 @@ import SwiftUI
 /// and the other tabs all live in that package; this target only opens them.
 @main
 struct CenttrailIOSApp: App {
+    init() {
+        CenttrailShortcuts.updateAppShortcutParameters()
+    }
+
     var body: some Scene {
         WindowGroup {
             CaptureRoot()

@@ -4,6 +4,10 @@ import SwiftUI
 
 @main
 struct CenttrailMacApp: App {
+    init() {
+        CenttrailShortcuts.updateAppShortcutParameters()
+    }
+
     var body: some Scene {
         WindowGroup {
             CaptureRoot()
@@ -48,8 +52,9 @@ struct CenttrailShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: AskSpendingIntent(),
             phrases: [
-                "Ask \(.applicationName)",
                 "Check spending in \(.applicationName)",
+                "Check my spending in \(.applicationName)",
+                "Ask \(.applicationName) about spending",
             ],
             shortTitle: "Ask spending",
             systemImageName: "questionmark.bubble"
