@@ -218,6 +218,22 @@ class PipelineTests(unittest.TestCase):
                     self.assertIsInstance(q["criteria"], dict)
                     self.assertGreaterEqual(len(q["criteria"]), 2)
 
+    def test_verify_state_includes_resolved_period_and_payee_aliases(self) -> None:
+        states: list[str] = []
+
+        def capturing_backend(state: str, questions: dict) -> dict:
+            states.append(state)
+            return RuleDecisionBackend().decide(state, questions)
+
+        client = DecisionBridgeClient(transport=make_inprocess_transport(capturing_backend))
+        pipeline = SpendingDecisionPipeline(client=client, ledger=self.ledger)
+        outcome = pipeline.ask("What did I pay AMZN MKTP in the past 30 days?", today=self.today)
+        self.assertEqual(outcome.status, "answered")
+        self.assertEqual(len(states), 2)
+        verify_state = states[1]
+        self.assertIn("Resolved period (last_n_days): 2026-11-22 to 2026-12-21", verify_state)
+        self.assertIn("Resolved payee aliases: Amazon (aliases: AMZN MKTP)", verify_state)
+
 
 if __name__ == "__main__":
     unittest.main()

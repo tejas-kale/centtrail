@@ -65,10 +65,10 @@ def _build_decision_questions(
             "type": "choice",
             "instructions": "What time period does the question ask about? Choose 'this_month' when no period is mentioned.",
             "criteria": {
-                "this_month": "The current calendar month up to today (default when no time period is mentioned).",
+                "this_month": "The current calendar month up to today (default when no time period is mentioned, including 'last N purchases' or 'last N entries' without a date range).",
                 "last_month": "The previous calendar month.",
                 "this_year": "The current calendar year up to today.",
-                "last_n_days": "A rolling window of the last N days or weeks.",
+                "last_n_days": "A rolling window of the last N days or weeks (only when days or weeks are mentioned, never for 'last N purchases' or 'last N entries').",
                 "named_month": "A specific named calendar month such as October or November 2025.",
                 "all_time": "Only when the question explicitly asks for all time, ever, or overall.",
             },
@@ -269,13 +269,29 @@ class SpendingDecisionPipeline:
         )
 
         # Final noul verification: fail closed unless decisively yes.
-        verify_state = (
-            f"Today's date: {ref_date.isoformat()}\n"
-            f"Defaults: this_month when no period is named; currency='both' when no currency is named; "
-            f"empty category/payee/account filters unless explicitly named.\n"
-            f"User question: {question}\n"
-            f"Proposed query spec: {json.dumps(spec.to_dict(), sort_keys=True)}"
-        )
+        verify_lines = [
+            f"Today's date: {ref_date.isoformat()}",
+            "Defaults: this_month when no period is named; currency='both' when no currency is named; "
+            "empty category/payee/account filters unless explicitly named.",
+        ]
+        if period_obj is not None:
+            verify_lines.append(
+                f"Resolved period ({period_type}): {period_obj.start} to {period_obj.end}"
+            )
+        else:
+            verify_lines.append(f"Resolved period ({period_type}): all time")
+        if payees_filter:
+            alias_notes = []
+            payee_lookup = {p.name: p.aliases for p in meta.payees}
+            for payee_name in payees_filter:
+                aliases = payee_lookup.get(payee_name, ())
+                if aliases:
+                    alias_notes.append(f"{payee_name} (aliases: {', '.join(aliases)})")
+            if alias_notes:
+                verify_lines.append(f"Resolved payee aliases: {'; '.join(alias_notes)}")
+        verify_lines.append(f"User question: {question}")
+        verify_lines.append(f"Proposed query spec: {json.dumps(spec.to_dict(), sort_keys=True)}")
+        verify_state = "\n".join(verify_lines)
         verify_response = self.client.decide(
             state=verify_state,
             questions={
