@@ -197,12 +197,19 @@ class RuleDecisionBackend:
                 scores["both"] = 4.0
 
         elif name == "category":
+            singular_aliases = {
+                "restaurants": ("restaurant",),
+                "groceries": ("grocery",),
+                "utilities": ("utility",),
+            }
             matched = False
             for opt in options:
                 if opt == "none":
                     continue
-                stem = opt.lower().rstrip("s")
-                if re.search(rf"\b(?:{re.escape(opt.lower())}|{re.escape(stem)})\b", lowered):
+                lowered_opt = opt.lower()
+                variants = (lowered_opt, *singular_aliases.get(lowered_opt, ()))
+                pattern = "|".join(re.escape(v) for v in variants)
+                if re.search(rf"\b(?:{pattern})\b", lowered):
                     scores[opt] = 4.0
                     matched = True
             if not matched and "none" in scores:

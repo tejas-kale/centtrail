@@ -29,6 +29,22 @@ class PipelineOutcome:
     latency_ms: float
 
 
+def _build_optional_choice(
+    instructions: str,
+    none_description: str,
+    options: list[str],
+    option_template: str,
+) -> dict[str, Any]:
+    criteria = {"none": none_description}
+    for opt in options:
+        criteria[opt] = option_template.format(opt=opt)
+    return {
+        "type": "choice",
+        "instructions": instructions,
+        "criteria": criteria,
+    }
+
+
 def _build_decision_questions(
     categories: list[str],
     payee_shortlist: list[str],
@@ -84,34 +100,26 @@ def _build_decision_questions(
         },
     }
     if categories:
-        category_criteria = {
-            "none": "No spending category is explicitly named (do not infer a category from a payee, store, or merchant name)."
-        }
-        for cat in categories:
-            category_criteria[cat] = f"The question explicitly names the {cat} category."
-        questions["category"] = {
-            "type": "choice",
-            "instructions": "Which spending category is explicitly named in the question? Choose 'none' if only a payee or account is mentioned.",
-            "criteria": category_criteria,
-        }
+        questions["category"] = _build_optional_choice(
+            instructions="Which spending category is explicitly named in the question? Choose 'none' if only a payee or account is mentioned.",
+            none_description="No spending category is explicitly named (do not infer a category from a payee, store, or merchant name).",
+            options=categories,
+            option_template="The question explicitly names the {opt} category.",
+        )
     if payee_shortlist:
-        payee_criteria = {"none": "No payee filter."}
-        for payee in payee_shortlist:
-            payee_criteria[payee] = f"Filter to expenses paid to {payee}."
-        questions["payee"] = {
-            "type": "choice",
-            "instructions": "Which payee filter applies, if any?",
-            "criteria": payee_criteria,
-        }
+        questions["payee"] = _build_optional_choice(
+            instructions="Which payee filter applies, if any?",
+            none_description="No payee filter.",
+            options=payee_shortlist,
+            option_template="Filter to expenses paid to {opt}.",
+        )
     if account_shortlist:
-        account_criteria = {"none": "No account filter."}
-        for account in account_shortlist:
-            account_criteria[account] = f"Filter to expenses paid from the {account} account."
-        questions["account"] = {
-            "type": "choice",
-            "instructions": "Which account filter applies, if any?",
-            "criteria": account_criteria,
-        }
+        questions["account"] = _build_optional_choice(
+            instructions="Which account filter applies, if any?",
+            none_description="No account filter.",
+            options=account_shortlist,
+            option_template="Filter to expenses paid from the {opt} account.",
+        )
     return questions
 
 

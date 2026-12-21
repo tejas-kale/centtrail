@@ -75,6 +75,68 @@ class EvalAndCliTests(unittest.TestCase):
             compare_exit = main(["compare", "--standin"])
             self.assertEqual(compare_exit, 0)
 
+    def test_rule_standin_does_not_match_news_on_new_shoes(self) -> None:
+        meta = LedgerMetadata(categories=["News", "Restaurants"], payees=[], accounts=[])
+        client = DecisionBridgeClient(transport=make_inprocess_transport(RuleDecisionBackend()))
+        pipeline = SpendingDecisionPipeline(client=client, metadata=meta)
+        outcome = pipeline.ask("How much did I spend on new shoes this month?", today=dt.date(2026, 12, 21), execute=False)
+        self.assertEqual(outcome.status, "answered")
+        assert outcome.spec is not None
+        self.assertEqual(outcome.spec.filters.category, [])
+
+    def test_eval_treats_omitted_category_as_none_when_ledger_has_no_categories(self) -> None:
+        meta = LedgerMetadata(categories=[], payees=[], accounts=[])
+        client = DecisionBridgeClient(transport=make_inprocess_transport(RuleDecisionBackend()))
+        pipeline = SpendingDecisionPipeline(client=client, metadata=meta)
+        cases = [
+            {
+                "id": "empty-cat",
+                "question": "How much did I spend this month?",
+                "expected_answerable": True,
+                "expected_decisions": {"category": "none", "measure": "total"},
+                "expected_spec": {
+                    "measure": "total",
+                    "currency": "both",
+                    "group_by": None,
+                    "period": {"start": "2026-12-01", "end": "2026-12-21"},
+                    "filters": {"category": [], "payee": [], "account": []},
+                    "sort": None,
+                    "limit": None,
+                },
+            }
+        ]
+        report = run_evaluation(pipeline=pipeline, cases=cases, today=dt.date(2026, 12, 21))
+        self.assertEqual(report.overall_accuracy, 1.0)
+        self.assertEqual(report.per_decision_accuracy["category"], 1.0)
+
+    def test_eval_verbose_shows_decision_mismatch_on_matched_spec(self) -> None:
+        meta = LedgerMetadata(categories=["Groceries"], payees=[], accounts=[])
+        client = DecisionBridgeClient(transport=make_inprocess_transport(RuleDecisionBackend()))
+        pipeline = SpendingDecisionPipeline(client=client, metadata=meta)
+        cases = [
+            {
+                "id": "dec-only",
+                "question": "How much did I spend this month?",
+                "expected_answerable": True,
+                "expected_decisions": {"period_type": "named_month"},
+                "expected_spec": {
+                    "measure": "total",
+                    "currency": "both",
+                    "group_by": None,
+                    "period": {"start": "2026-12-01", "end": "2026-12-21"},
+                    "filters": {"category": [], "payee": [], "account": []},
+                    "sort": None,
+                    "limit": None,
+                },
+            }
+        ]
+        report = run_evaluation(pipeline=pipeline, cases=cases, today=dt.date(2026, 12, 21))
+        self.assertEqual(report.overall_accuracy, 1.0)
+        self.assertEqual(report.per_decision_accuracy["period_type"], 0.0)
+        verbose_text = report.format_text(verbose=True)
+        self.assertIn("Decision mismatches on matched specs (1):", verbose_text)
+        self.assertIn("period_type: got 'this_month' (expected 'named_month')", verbose_text)
+
 
 if __name__ == "__main__":
     unittest.main()
