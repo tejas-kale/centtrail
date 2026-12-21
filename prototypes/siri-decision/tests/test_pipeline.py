@@ -234,6 +234,11 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("Resolved period (last_n_days): 2026-11-22 to 2026-12-21", verify_state)
         self.assertIn("Resolved payee aliases: Amazon (aliases: AMZN MKTP)", verify_state)
 
+        states.clear()
+        all_time_outcome = pipeline.ask("What is my all time spending on groceries?", today=self.today)
+        self.assertEqual(all_time_outcome.status, "answered")
+        self.assertIn("period=null means all time (no date filter)", states[1])
+
 
 if __name__ == "__main__":
     unittest.main()

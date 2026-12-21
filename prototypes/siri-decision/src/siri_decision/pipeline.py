@@ -279,7 +279,9 @@ class SpendingDecisionPipeline:
                 f"Resolved period ({period_type}): {period_obj.start} to {period_obj.end}"
             )
         else:
-            verify_lines.append(f"Resolved period ({period_type}): all time")
+            verify_lines.append(
+                f"Resolved period ({period_type}): period=null means all time (no date filter)"
+            )
         if payees_filter:
             alias_notes = []
             payee_lookup = {p.name: p.aliases for p in meta.payees}
