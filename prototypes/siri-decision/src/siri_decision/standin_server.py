@@ -58,7 +58,11 @@ class RuleDecisionBackend:
             if q_type == "noul":
                 answers[name] = self._answer_noul(name, lowered, state)
             elif q_type == "choice":
-                options = list(q_def.get("options") or [])
+                criteria = q_def.get("criteria")
+                if isinstance(criteria, dict):
+                    options = list(criteria.keys())
+                else:
+                    options = list(q_def.get("options") or [])
                 answers[name] = self._answer_choice(name, lowered, options)
             else:
                 answers[name] = {
@@ -193,11 +197,19 @@ class RuleDecisionBackend:
                 scores["both"] = 4.0
 
         elif name == "category":
+            singular_aliases = {
+                "restaurants": ("restaurant",),
+                "groceries": ("grocery",),
+                "utilities": ("utility",),
+            }
             matched = False
             for opt in options:
                 if opt == "none":
                     continue
-                if re.search(rf"\b{re.escape(opt.lower())}\b", lowered):
+                lowered_opt = opt.lower()
+                variants = (lowered_opt, *singular_aliases.get(lowered_opt, ()))
+                pattern = "|".join(re.escape(v) for v in variants)
+                if re.search(rf"\b(?:{pattern})\b", lowered):
                     scores[opt] = 4.0
                     matched = True
             if not matched and "none" in scores:

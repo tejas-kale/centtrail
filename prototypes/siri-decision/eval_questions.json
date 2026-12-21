@@ -447,7 +447,7 @@
         "measure": "average",
         "group_by": "none",
         "period_type": "last_n_days",
-        "category": "none",
+        "category": "Restaurants",
         "payee": "none",
         "currency": "both"
       },
@@ -456,7 +456,7 @@
         "currency": "both",
         "group_by": null,
         "period": {"start": "2026-12-08", "end": "2026-12-21"},
-        "filters": {"category": [], "payee": [], "account": []},
+        "filters": {"category": ["Restaurants"], "payee": [], "account": []},
         "sort": null,
         "limit": null
       }

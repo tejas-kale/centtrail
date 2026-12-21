@@ -177,7 +177,7 @@ class PipelineTests(unittest.TestCase):
             "        if q['type'] == 'noul':\n"
             "            out[name] = {'yes': 0.95, 'no': 0.05}\n"
             "        else:\n"
-            "            opts = q['options']\n"
+            "            opts = list(q['criteria'].keys()) if 'criteria' in q else q['options']\n"
             "            out[name] = {opt: (0.9 if i == 0 else 0.1 / max(len(opts) - 1, 1)) for i, opt in enumerate(opts)}\n"
             "    return out\n",
             encoding="utf-8",
@@ -188,13 +188,56 @@ class PipelineTests(unittest.TestCase):
             state="User question: test",
             questions={
                 "answerable": {"type": "noul", "instructions": "Answerable?"},
-                "measure": {"type": "choice", "instructions": "Measure?", "options": ["total", "count"]},
+                "measure": {
+                    "type": "choice",
+                    "instructions": "Measure?",
+                    "criteria": {"total": "Sum", "count": "Count"},
+                },
             },
         )
         self.assertTrue(backend.loaded)
         self.assertTrue(resp["answers"]["answerable"]["value"])
         self.assertEqual(resp["answers"]["measure"]["value"], "total")
         self.assertAlmostEqual(resp["answers"]["measure"]["probabilities"]["total"], 0.9)
+
+    def test_pipeline_payload_matches_decision_bridge_schema(self) -> None:
+        captured: list[dict] = []
+
+        def capturing_backend(state: str, questions: dict) -> dict:
+            captured.append(questions)
+            return RuleDecisionBackend().decide(state, questions)
+
+        client = DecisionBridgeClient(transport=make_inprocess_transport(capturing_backend))
+        pipeline = SpendingDecisionPipeline(client=client, ledger=self.ledger)
+        outcome = pipeline.ask("How much did I spend on groceries this month?", today=self.today)
+        self.assertEqual(outcome.status, "answered")
+        for q_set in captured:
+            for name, q in q_set.items():
+                self.assertTrue(set(q.keys()).issubset({"type", "instructions", "criteria"}), name)
+                if q["type"] == "choice":
+                    self.assertIsInstance(q["criteria"], dict)
+                    self.assertGreaterEqual(len(q["criteria"]), 2)
+
+    def test_verify_state_includes_resolved_period_and_payee_aliases(self) -> None:
+        states: list[str] = []
+
+        def capturing_backend(state: str, questions: dict) -> dict:
+            states.append(state)
+            return RuleDecisionBackend().decide(state, questions)
+
+        client = DecisionBridgeClient(transport=make_inprocess_transport(capturing_backend))
+        pipeline = SpendingDecisionPipeline(client=client, ledger=self.ledger)
+        outcome = pipeline.ask("What did I pay AMZN MKTP in the past 30 days?", today=self.today)
+        self.assertEqual(outcome.status, "answered")
+        self.assertEqual(len(states), 2)
+        verify_state = states[1]
+        self.assertIn("Resolved period (last_n_days): 2026-11-22 to 2026-12-21", verify_state)
+        self.assertIn("Resolved payee aliases: Amazon (aliases: AMZN MKTP)", verify_state)
+
+        states.clear()
+        all_time_outcome = pipeline.ask("What is my all time spending on groceries?", today=self.today)
+        self.assertEqual(all_time_outcome.status, "answered")
+        self.assertIn("period=null means all time (no date filter)", states[1])
 
 
 if __name__ == "__main__":

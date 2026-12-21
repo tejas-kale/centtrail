@@ -29,6 +29,22 @@ class PipelineOutcome:
     latency_ms: float
 
 
+def _build_optional_choice(
+    instructions: str,
+    none_description: str,
+    options: list[str],
+    option_template: str,
+) -> dict[str, Any]:
+    criteria = {"none": none_description}
+    for opt in options:
+        criteria[opt] = option_template.format(opt=opt)
+    return {
+        "type": "choice",
+        "instructions": instructions,
+        "criteria": criteria,
+    }
+
+
 def _build_decision_questions(
     categories: list[str],
     payee_shortlist: list[str],
@@ -42,48 +58,68 @@ def _build_decision_questions(
         "measure": {
             "type": "choice",
             "instructions": "Which measure is the user asking for?",
-            "options": ["total", "count", "average", "list", "budget_left"],
+            "criteria": {
+                "total": "Total amount spent (sum of expenses).",
+                "count": "Number of spending entries or transactions.",
+                "average": "Average amount per spending entry.",
+                "list": "List of individual spending entries.",
+                "budget_left": "Remaining monthly budget allowance for a category.",
+            },
         },
         "group_by": {
             "type": "choice",
             "instructions": "How should the results be grouped?",
-            "options": ["none", "category", "payee", "account", "month"],
+            "criteria": {
+                "none": "No grouping; return a single aggregate or list.",
+                "category": "Group results by spending category.",
+                "payee": "Group results by payee or merchant.",
+                "account": "Group results by bank or cash account.",
+                "month": "Group results by calendar month.",
+            },
         },
         "period_type": {
             "type": "choice",
-            "instructions": "What time period does the question ask about?",
-            "options": [
-                "this_month",
-                "last_month",
-                "this_year",
-                "last_n_days",
-                "named_month",
-                "all_time",
-            ],
-        },
-        "category": {
-            "type": "choice",
-            "instructions": "Which spending category filter applies, if any?",
-            "options": ["none", *categories],
+            "instructions": "What time period does the question ask about? Choose 'this_month' when no period is mentioned.",
+            "criteria": {
+                "this_month": "The current calendar month up to today (default when no time period is mentioned, including 'last N purchases' or 'last N entries' without a date range).",
+                "last_month": "The previous calendar month.",
+                "this_year": "The current calendar year up to today.",
+                "last_n_days": "A rolling window of the last N days or weeks (only when days or weeks are mentioned, never for 'last N purchases' or 'last N entries').",
+                "named_month": "A specific named calendar month such as October or November 2025.",
+                "all_time": "Only when the question explicitly asks for all time, ever, or overall.",
+            },
         },
         "currency": {
             "type": "choice",
-            "instructions": "Which currency should be queried?",
-            "options": ["EUR", "INR", "both"],
+            "instructions": "Which currency is explicitly named in the question? Choose 'both' when no currency is mentioned.",
+            "criteria": {
+                "EUR": "Only when EUR, euro, euros, or € is explicitly mentioned.",
+                "INR": "Only when INR, rupee, rupees, or ₹ is explicitly mentioned.",
+                "both": "Default when no currency is explicitly mentioned (do not infer currency from a bank, payee, or account name).",
+            },
         },
     }
+    if categories:
+        questions["category"] = _build_optional_choice(
+            instructions="Which spending category is explicitly named in the question? Choose 'none' if only a payee or account is mentioned.",
+            none_description="No spending category is explicitly named (do not infer a category from a payee, store, or merchant name).",
+            options=categories,
+            option_template="The question explicitly names the {opt} category.",
+        )
     if payee_shortlist:
-        questions["payee"] = {
-            "type": "choice",
-            "instructions": "Which payee filter applies, if any?",
-            "options": ["none", *payee_shortlist],
-        }
+        questions["payee"] = _build_optional_choice(
+            instructions="Which payee filter applies, if any?",
+            none_description="No payee filter.",
+            options=payee_shortlist,
+            option_template="Filter to expenses paid to {opt}.",
+        )
     if account_shortlist:
-        questions["account"] = {
-            "type": "choice",
-            "instructions": "Which account filter applies, if any?",
-            "options": ["none", *account_shortlist],
-        }
+        questions["account"] = _build_optional_choice(
+            instructions="Which account filter applies, if any?",
+            none_description="No account filter.",
+            options=account_shortlist,
+            option_template="Filter to expenses paid from the {opt} account.",
+        )
     return questions
 
 
@@ -181,7 +217,7 @@ class SpendingDecisionPipeline:
         period_type = str(answers["period_type"].value)
         currency = str(answers["currency"].value)
 
-        raw_category = str(answers["category"].value)
+        raw_category = str(answers["category"].value) if "category" in answers else "none"
         categories_filter = [] if raw_category == "none" else [raw_category]
 
         raw_payee = str(answers["payee"].value) if "payee" in answers else "none"
@@ -241,11 +277,31 @@ class SpendingDecisionPipeline:
         )
 
         # Final noul verification: fail closed unless decisively yes.
-        verify_state = (
-            f"Today's date: {ref_date.isoformat()}\n"
-            f"User question: {question}\n"
-            f"Proposed query spec: {json.dumps(spec.to_dict(), sort_keys=True)}"
-        )
+        verify_lines = [
+            f"Today's date: {ref_date.isoformat()}",
+            "Defaults: this_month when no period is named; currency='both' when no currency is named; "
+            "empty category/payee/account filters unless explicitly named.",
+        ]
+        if period_obj is not None:
+            verify_lines.append(
+                f"Resolved period ({period_type}): {period_obj.start} to {period_obj.end}"
+            )
+        else:
+            verify_lines.append(
+                f"Resolved period ({period_type}): period=null means all time (no date filter)"
+            )
+        if payees_filter:
+            alias_notes = []
+            payee_lookup = {p.name: p.aliases for p in meta.payees}
+            for payee_name in payees_filter:
+                aliases = payee_lookup.get(payee_name, ())
+                if aliases:
+                    alias_notes.append(f"{payee_name} (aliases: {', '.join(aliases)})")
+            if alias_notes:
+                verify_lines.append(f"Resolved payee aliases: {'; '.join(alias_notes)}")
+        verify_lines.append(f"User question: {question}")
+        verify_lines.append(f"Proposed query spec: {json.dumps(spec.to_dict(), sort_keys=True)}")
+        verify_state = "\n".join(verify_lines)
         verify_response = self.client.decide(
             state=verify_state,
             questions={
