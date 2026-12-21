@@ -171,19 +171,31 @@ struct SystemEntryPointsTests {
         #expect(CenttrailShortcuts.appShortcuts.count >= 3)
     }
 
-    @Test func askSpendingIntentReturnsOfflineMessageWhenBridgeUnavailable() async throws {
+    @Test func askSpendingIntentOpensLedgerReadOnlyAndReturnsOfflineMessageWhenBridgeUnavailable() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let ledger = try Ledger.open(at: directory.appendingPathComponent("ledger.sqlite"))
-        let today = try #require(ReportingDate(iso8601: "2026-11-15"))
+        let file = directory.appendingPathComponent("ledger.sqlite")
+        let missingFile = directory.appendingPathComponent("missing.sqlite")
 
-        let offlineClient = try DecisionBridgeClient(transport: { _, _, _, _, _ in
+        // Opening a missing ledger read-only must fail without creating the file.
+        let offlineClient = DecisionBridgeClient(transport: { _, _, _, _, _ in
             throw DecisionBridgeError.unavailable("connection refused")
         })
+        await #expect(throws: (any Error).self) {
+            _ = try await AskSpendingIntent.answer(
+                "How much did I spend this month?",
+                ledgerURL: missingFile,
+                client: offlineClient
+            )
+        }
+        #expect(!FileManager.default.fileExists(atPath: missingFile.path))
+
+        _ = try Ledger.open(at: file)
+        let today = try #require(ReportingDate(iso8601: "2026-11-15"))
         let reply = try await AskSpendingIntent.answer(
             "How much did I spend this month?",
-            in: ledger,
+            ledgerURL: file,
             today: today,
             client: offlineClient
         )
@@ -194,10 +206,11 @@ struct SystemEntryPointsTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let ledger = try Ledger.open(at: directory.appendingPathComponent("ledger.sqlite"))
+        let file = directory.appendingPathComponent("ledger.sqlite")
+        _ = try Ledger.open(at: file)
         let today = try #require(ReportingDate(iso8601: "2026-11-15"))
 
-        let unanswerableClient = try DecisionBridgeClient(transport: { _, _, _, _, _ in
+        let unanswerableClient = DecisionBridgeClient(transport: { _, _, _, _, _ in
             let data = try JSONSerialization.data(withJSONObject: [
                 "model": "test",
                 "answers": [
@@ -213,7 +226,7 @@ struct SystemEntryPointsTests {
         })
         let reply = try await AskSpendingIntent.answer(
             "What is the weather tomorrow?",
-            in: ledger,
+            ledgerURL: file,
             today: today,
             client: unanswerableClient
         )

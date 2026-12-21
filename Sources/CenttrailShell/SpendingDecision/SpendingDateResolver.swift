@@ -163,16 +163,16 @@ public enum SpendingDateResolver {
 
         var sort: SpendingSort?
         if ["largest", "biggest", "highest", "most expensive", "top "].contains(where: { lowered.contains($0) }) {
-            let by = measure == .count ? "count" : "amount"
-            sort = SpendingSort(by: by, direction: "desc")
+            let by: SpendingSortField = measure == .count ? .count : .amount
+            sort = SpendingSort(by: by, direction: .desc)
         } else if ["smallest", "lowest", "cheapest", "least"].contains(where: { lowered.contains($0) }) {
-            let by = measure == .count ? "count" : "amount"
-            sort = SpendingSort(by: by, direction: "asc")
+            let by: SpendingSortField = measure == .count ? .count : .amount
+            sort = SpendingSort(by: by, direction: .asc)
         } else if measure == .list && ["latest", "recent", "last "].contains(where: { lowered.contains($0) }) {
-            sort = SpendingSort(by: "date", direction: "desc")
+            sort = SpendingSort(by: .date, direction: .desc)
         } else if groupBy != nil && limit != nil {
-            let by = measure == .count ? "count" : "amount"
-            sort = SpendingSort(by: by, direction: "desc")
+            let by: SpendingSortField = measure == .count ? .count : .amount
+            sort = SpendingSort(by: by, direction: .desc)
         }
 
         return (sort, limit)

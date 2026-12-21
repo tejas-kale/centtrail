@@ -176,20 +176,36 @@ final class CaptureModel: ObservableObject {
         }
     }
 
-    nonisolated static func openDefaultLedger() throws -> (ledger: Ledger, today: ReportingDate) {
+    nonisolated static func defaultLedgerURL(createDirectory: Bool) throws -> URL {
         let support = try FileManager.default.url(
             for: .applicationSupportDirectory,
             in: .userDomainMask,
             appropriateFor: nil,
-            create: true
+            create: createDirectory
         )
         let directory = support.appendingPathComponent("Centtrail", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if createDirectory {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
         // v2 starts clean for CSV re-import and never opens the v1 database.
+        return directory.appendingPathComponent("ledger-v2.sqlite")
+    }
+
+    nonisolated static func openDefaultLedger() throws -> (ledger: Ledger, today: ReportingDate) {
+        let url = try defaultLedgerURL(createDirectory: true)
         let ledger = try Ledger.open(
-            at: directory.appendingPathComponent("ledger-v2.sqlite"),
+            at: url,
             sync: LedgerSyncSettings.syncMode(infoDictionary: Bundle.main.infoDictionary ?? [:])
         )
+        guard let today = civilDate(Date(), calendar: .current) else {
+            throw CalendarDateError()
+        }
+        return (ledger, today)
+    }
+
+    nonisolated static func openDefaultLedgerReadOnly(at url: URL? = nil) throws -> (ledger: Ledger, today: ReportingDate) {
+        let ledgerURL = try url ?? defaultLedgerURL(createDirectory: false)
+        let ledger = try Ledger.openReadOnly(at: ledgerURL)
         guard let today = civilDate(Date(), calendar: .current) else {
             throw CalendarDateError()
         }

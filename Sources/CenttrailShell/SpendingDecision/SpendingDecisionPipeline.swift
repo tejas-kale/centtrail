@@ -303,9 +303,16 @@ public struct SpendingDecisionPipeline: Sendable {
             verifyLines.append("Resolved period (\(periodType.rawValue)): period=null means all time (no date filter)")
         }
         if !payeesFilter.isEmpty {
-            let payeeLookup = Dictionary(uniqueKeysWithValues: metadata.payees.map { ($0.name, $0.aliases) })
+            var aliasesByName: [String: [String]] = [:]
+            for payee in metadata.payees {
+                var merged = aliasesByName[payee.name] ?? []
+                for alias in payee.aliases where !merged.contains(alias) {
+                    merged.append(alias)
+                }
+                aliasesByName[payee.name] = merged
+            }
             let aliasNotes = payeesFilter.compactMap { payeeName -> String? in
-                guard let aliases = payeeLookup[payeeName], !aliases.isEmpty else { return nil }
+                guard let aliases = aliasesByName[payeeName], !aliases.isEmpty else { return nil }
                 return "\(payeeName) (aliases: \(aliases.joined(separator: ", ")))"
             }
             if !aliasNotes.isEmpty {
@@ -326,10 +333,17 @@ public struct SpendingDecisionPipeline: Sendable {
             ]
         )
         let verification = verifyResponse.answers["spec_matches"]
-        let isVerified = verification != nil
-            && verification?.value.boolValue == true
-            && (verification?.probabilities["yes"] ?? 0.0) >= 0.5
-            && (verification?.topTwoMargin() ?? 0.0) >= tieMargin
+        let isVerified: Bool = {
+            guard let verification,
+                  verification.value.boolValue == true,
+                  let yesProb = verification.probabilities["yes"],
+                  let noProb = verification.probabilities["no"],
+                  yesProb.isFinite,
+                  noProb.isFinite else {
+                return false
+            }
+            return yesProb >= 0.5 && (yesProb - noProb) >= tieMargin
+        }()
 
         if !isVerified {
             return PipelineOutcome(

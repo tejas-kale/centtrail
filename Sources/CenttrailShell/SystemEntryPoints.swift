@@ -124,10 +124,20 @@ public struct AskSpendingIntent: AppIntent {
     }
 
     public func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
-        let (ledger, today) = try CaptureModel.openDefaultLedger()
-        let client = try DecisionBridgeClient()
+        let (ledger, today) = try CaptureModel.openDefaultLedgerReadOnly()
+        let client = DecisionBridgeClient()
         let response = try await Self.answer(question, in: ledger, today: today, client: client)
         return .result(value: response, dialog: IntentDialog("\(response)"))
+    }
+
+    static func answer(
+        _ question: String,
+        ledgerURL: URL,
+        today: ReportingDate? = nil,
+        client: DecisionBridgeClient
+    ) async throws -> String {
+        let (ledger, resolvedToday) = try CaptureModel.openDefaultLedgerReadOnly(at: ledgerURL)
+        return try await Self.answer(question, in: ledger, today: today ?? resolvedToday, client: client)
     }
 
     static func answer(

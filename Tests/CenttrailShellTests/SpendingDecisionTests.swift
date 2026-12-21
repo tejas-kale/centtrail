@@ -69,14 +69,14 @@ struct SpendingDecisionTests {
             groupBy: .category
         )
         #expect(topThree.limit == 3)
-        #expect(topThree.sort == SpendingSort(by: "amount", direction: "desc"))
+        #expect(topThree.sort == SpendingSort(by: .amount, direction: .desc))
 
         let recentList = SpendingDateResolver.extractLimitAndSort(
             question: "Show my last five purchases",
             measure: .list
         )
         #expect(recentList.limit == 5)
-        #expect(recentList.sort == SpendingSort(by: "date", direction: "desc"))
+        #expect(recentList.sort == SpendingSort(by: .date, direction: .desc))
 
         let daysNotLimit = SpendingDateResolver.extractLimitAndSort(
             question: "Total spent in the last 14 days",
@@ -94,18 +94,22 @@ struct SpendingDecisionTests {
 
     // MARK: - DecisionBridgeClient
 
-    @Test func clientRejectsNonLoopbackAndRedirectsAndSendsHeader() async throws {
+    @Test func clientEnforcesFixedEndpointRefusesRedirectsAndValidatesHealthStrictly() async throws {
         #expect(throws: DecisionBridgeError.self) {
-            _ = try DecisionBridgeClient(baseURLString: "https://127.0.0.1:47616")
+            _ = try DecisionBridgeClient.validateEndpointURL("https://127.0.0.1:47616")
         }
         #expect(throws: DecisionBridgeError.self) {
-            _ = try DecisionBridgeClient(baseURLString: "http://example.com:47616")
+            _ = try DecisionBridgeClient.validateEndpointURL("http://localhost:47616")
         }
         #expect(throws: DecisionBridgeError.self) {
-            _ = try DecisionBridgeClient(baseURLString: "http://192.168.1.10:47616")
+            _ = try DecisionBridgeClient.validateEndpointURL("http://127.0.0.1:47617")
         }
+        #expect(throws: DecisionBridgeError.self) {
+            _ = try DecisionBridgeClient.validateEndpointURL("http://192.168.1.10:47616")
+        }
+        #expect(try DecisionBridgeClient.validateEndpointURL("http://127.0.0.1:47616/health") == "http://127.0.0.1:47616/health")
 
-        let redirectClient = try DecisionBridgeClient(transport: { _, _, _, _, _ in
+        let redirectClient = DecisionBridgeClient(transport: { _, _, _, _, _ in
             BridgeHTTPResponse(statusCode: 302, headers: ["Location": "http://example.com"], body: Data())
         })
         await #expect(throws: DecisionBridgeError.self) {
@@ -118,26 +122,39 @@ struct SpendingDecisionTests {
         actor Recorder {
             var capturedHeaders: [String: String] = [:]
             var capturedTimeout: TimeInterval = 0
-            func record(headers: [String: String], timeout: TimeInterval) {
+            var capturedURL: String = ""
+            func record(url: URL, headers: [String: String], timeout: TimeInterval) {
+                capturedURL = url.absoluteString
                 capturedHeaders = headers
                 capturedTimeout = timeout
             }
         }
         let recorder = Recorder()
-        let okClient = try DecisionBridgeClient(transport: { _, _, headers, _, timeout in
-            await recorder.record(headers: headers, timeout: timeout)
+        let okClient = DecisionBridgeClient(transport: { _, url, headers, _, timeout in
+            await recorder.record(url: url, headers: headers, timeout: timeout)
             return BridgeHTTPResponse(statusCode: 200, body: Data(#"{"ok": true}"#.utf8))
         })
         #expect(await okClient.checkHealth(timeout: 30.0) == true)
+        #expect(await recorder.capturedURL == "http://127.0.0.1:47616/health")
         #expect(await recorder.capturedHeaders[DecisionBridgeClient.bridgeHeaderName] == DecisionBridgeClient.bridgeHeaderValue)
         #expect(await recorder.capturedTimeout == 30.0)
 
-        let badHealthClient = try DecisionBridgeClient(transport: { _, _, _, _, _ in
+        let status204Client = DecisionBridgeClient(transport: { _, _, _, _, _ in
+            BridgeHTTPResponse(statusCode: 204, body: Data(#"{"ok": true}"#.utf8))
+        })
+        #expect(await status204Client.checkHealth() == false)
+
+        let numericOneHealthClient = DecisionBridgeClient(transport: { _, _, _, _, _ in
+            BridgeHTTPResponse(statusCode: 200, body: Data(#"{"ok": 1}"#.utf8))
+        })
+        #expect(await numericOneHealthClient.checkHealth() == false)
+
+        let badHealthClient = DecisionBridgeClient(transport: { _, _, _, _, _ in
             BridgeHTTPResponse(statusCode: 200, body: Data(#"{"ok": false}"#.utf8))
         })
         #expect(await badHealthClient.checkHealth() == false)
 
-        let offlineClient = try DecisionBridgeClient(transport: { _, _, _, _, _ in
+        let offlineClient = DecisionBridgeClient(transport: { _, _, _, _, _ in
             throw DecisionBridgeError.unavailable("connection refused")
         })
         #expect(await offlineClient.checkHealth() == false)
@@ -229,6 +246,7 @@ struct SpendingDecisionTests {
             let comps = cal.dateComponents([.year, .month], from: now)
             let currentMonth = String(format: "%04d-%02d", comps.year!, comps.month!)
             let todayDate = try #require(ReportingDate(iso8601: "\(currentMonth)-05"))
+            let futureDate = try #require(ReportingDate(iso8601: "\(currentMonth)-20"))
             let n26 = try #require(try ledger.accounts().first { $0.name == "N26" })
 
             _ = try ledger.record(EntryDraft(
@@ -236,6 +254,15 @@ struct SpendingDecisionTests {
                 kind: .expense,
                 payee: "Lidl",
                 reportingDate: todayDate,
+                categoryID: supermarket.id,
+                accountID: n26.id
+            ))
+            // Future-dated expense later in the same month must not reduce budget left as of todayDate.
+            _ = try ledger.record(EntryDraft(
+                amount: Cents(5_000),
+                kind: .expense,
+                payee: "REWE",
+                reportingDate: futureDate,
                 categoryID: supermarket.id,
                 accountID: n26.id
             ))
@@ -256,9 +283,48 @@ struct SpendingDecisionTests {
                 period: SpendingPeriod(start: "2020-01-01", end: "2020-01-31")
             )
             #expect(throws: SpendingSpecError.self) {
-                _ = try SpendingLedgerQuery.buildSQL(spec: badPeriodSpec, currentMonth: currentMonth)
+                _ = try SpendingLedgerQuery.execute(spec: badPeriodSpec, on: ledger, currentMonth: currentMonth)
             }
         }
+    }
+
+    @Test func formatterHonoursExplicitLimitAndLabelsTruncatedLists() throws {
+        let rows: [[String: AnalysisValue]] = (1...7).map { i in
+            [
+                "payee": .text("Shop\(i)"),
+                "amount_cents": .integer(Int64(i * 100)),
+                "currency": .text("EUR"),
+                "reporting_date": .text("2026-11-0\(i)"),
+            ]
+        }
+        let result = SpendingQueryResult(
+            columns: ["reporting_date", "payee", "currency", "amount_cents"],
+            rows: rows,
+            truncated: false,
+            sql: "",
+            arguments: []
+        )
+
+        let explicitLimitSpec = try SpendingQuerySpec(
+            measure: .list,
+            currency: .eur,
+            period: SpendingPeriod(start: "2026-11-01", end: "2026-11-15"),
+            limit: 7
+        )
+        let explicitAnswer = SpendingAnswerFormatter.formatAnswer(spec: explicitLimitSpec, result: result)
+        #expect(explicitAnswer.contains("Shop7"))
+        #expect(!explicitAnswer.contains("showing first"))
+
+        let defaultLimitSpec = try SpendingQuerySpec(
+            measure: .list,
+            currency: .eur,
+            period: SpendingPeriod(start: "2026-11-01", end: "2026-11-15")
+        )
+        let truncatedAnswer = SpendingAnswerFormatter.formatAnswer(spec: defaultLimitSpec, result: result)
+        #expect(truncatedAnswer.contains("Found 7 entries"))
+        #expect(truncatedAnswer.contains("(showing first 5)"))
+        #expect(truncatedAnswer.contains("Shop5"))
+        #expect(!truncatedAnswer.contains("Shop6"))
     }
 
     // MARK: - Two-Pass Pipeline
@@ -283,7 +349,7 @@ struct SpendingDecisionTests {
                 func append(_ text: String) { bodies.append(text) }
             }
             let log = RequestLog()
-            let client = try DecisionBridgeClient(transport: { _, _, _, body, _ in
+            let client = DecisionBridgeClient(transport: { _, _, _, body, _ in
                 let text = String(decoding: body ?? Data(), as: UTF8.self)
                 await log.append(text)
                 if text.contains("spec_matches") {
@@ -331,7 +397,7 @@ struct SpendingDecisionTests {
         )
 
         // 1. Tie margin < 0.15
-        let tieClient = try DecisionBridgeClient(transport: { _, _, _, _, _ in
+        let tieClient = DecisionBridgeClient(transport: { _, _, _, _, _ in
             Self.jsonResponse([
                 "model": "test",
                 "answers": [
@@ -350,7 +416,7 @@ struct SpendingDecisionTests {
         #expect(tieOutcome.followUp?.contains("close on measure") == true)
 
         // 2. Budget scope violation (budget_left for last_month)
-        let budgetScopeClient = try DecisionBridgeClient(transport: { _, _, _, _, _ in
+        let budgetScopeClient = DecisionBridgeClient(transport: { _, _, _, _, _ in
             Self.jsonResponse([
                 "model": "test",
                 "answers": [
@@ -368,14 +434,54 @@ struct SpendingDecisionTests {
         #expect(budgetOutcome.status == .followUp)
         #expect(budgetOutcome.followUp?.contains("current month only") == true)
 
-        // 3. Fail-closed spec_matches (low margin yes: 0.55 vs no: 0.45 -> margin 0.10 < 0.15)
-        let weakVerifyClient = try DecisionBridgeClient(transport: { _, _, _, body, _ in
+        // 3. Fail-closed spec_matches: weak margin, contradictory yes/no, and incomplete probabilities
+        let badVerificationResponses: [BridgeHTTPResponse] = [
+            Self.jsonResponse(["model": "test", "answers": ["spec_matches": ["type": "noul", "value": true, "probabilities": ["yes": 0.55, "no": 0.45]]]]),
+            Self.jsonResponse(["model": "test", "answers": ["spec_matches": ["type": "noul", "value": true, "probabilities": ["yes": 0.50, "no": 0.80]]]]),
+            Self.jsonResponse(["model": "test", "answers": ["spec_matches": ["type": "noul", "value": true, "probabilities": ["yes": 0.50]]]]),
+        ]
+        for verificationResponse in badVerificationResponses {
+            let verifyClient = DecisionBridgeClient(transport: { _, _, _, body, _ in
+                let text = String(decoding: body ?? Data(), as: UTF8.self)
+                if text.contains("spec_matches") {
+                    return verificationResponse
+                }
+                return Self.jsonResponse([
+                    "model": "test",
+                    "answers": [
+                        "answerable": ["type": "noul", "value": true, "probabilities": ["yes": 0.95, "no": 0.05]],
+                        "measure": ["type": "choice", "value": "total", "probabilities": ["total": 0.90, "count": 0.10]],
+                        "group_by": ["type": "choice", "value": "none", "probabilities": ["none": 0.95, "category": 0.05]],
+                        "period_type": ["type": "choice", "value": "this_month", "probabilities": ["this_month": 0.90, "last_month": 0.10]],
+                        "currency": ["type": "choice", "value": "both", "probabilities": ["both": 0.90, "EUR": 0.10]],
+                        "category": ["type": "choice", "value": "none", "probabilities": ["none": 0.90, "Supermarket": 0.10]],
+                    ],
+                ])
+            })
+            let verifyOutcome = try await SpendingDecisionPipeline(client: verifyClient)
+                .ask("How much did I spend this month?", metadata: meta, today: today, execute: false)
+            #expect(verifyOutcome.status == .followUp)
+            #expect(verifyOutcome.followUp?.contains("rephrase") == true)
+        }
+    }
+
+    @Test func pipelineHandlesDuplicatePayeeNamesWithoutCrashing() async throws {
+        let today = try #require(ReportingDate(iso8601: "2026-11-15"))
+        let meta = SpendingLedgerMetadata(
+            categories: ["Supermarket"],
+            payees: [
+                PayeeShortlistInfo(name: "Lidl", aliases: ["Lidl Filiale"]),
+                PayeeShortlistInfo(name: "Lidl", aliases: ["Lidl Markt"]),
+            ],
+            accounts: ["N26"]
+        )
+        let client = DecisionBridgeClient(transport: { _, _, _, body, _ in
             let text = String(decoding: body ?? Data(), as: UTF8.self)
             if text.contains("spec_matches") {
                 return Self.jsonResponse([
                     "model": "test",
                     "answers": [
-                        "spec_matches": ["type": "noul", "value": true, "probabilities": ["yes": 0.55, "no": 0.45]],
+                        "spec_matches": ["type": "noul", "value": true, "probabilities": ["yes": 0.92, "no": 0.08]],
                     ],
                 ])
             }
@@ -388,19 +494,20 @@ struct SpendingDecisionTests {
                     "period_type": ["type": "choice", "value": "this_month", "probabilities": ["this_month": 0.90, "last_month": 0.10]],
                     "currency": ["type": "choice", "value": "both", "probabilities": ["both": 0.90, "EUR": 0.10]],
                     "category": ["type": "choice", "value": "none", "probabilities": ["none": 0.90, "Supermarket": 0.10]],
+                    "payee": ["type": "choice", "value": "Lidl", "probabilities": ["Lidl": 0.92, "none": 0.08]],
                 ],
             ])
         })
-        let verifyOutcome = try await SpendingDecisionPipeline(client: weakVerifyClient)
-            .ask("How much did I spend this month?", metadata: meta, today: today, execute: false)
-        #expect(verifyOutcome.status == .followUp)
-        #expect(verifyOutcome.followUp?.contains("rephrase") == true)
+        let outcome = try await SpendingDecisionPipeline(client: client)
+            .ask("How much at Lidl this month?", metadata: meta, today: today, execute: false)
+        #expect(outcome.status == .answered)
+        #expect(outcome.spec?.filters.payee == ["Lidl"])
     }
 
     // MARK: - BridgeStatusMonitor
 
     @MainActor
-    @Test func bridgeStatusMonitorUpdatesLabelOnHealthChanges() async {
+    @Test func bridgeStatusMonitorUpdatesLabelAndDiscardsSupersededRefreshes() async {
         actor Toggle {
             var healthy = true
             func set(_ value: Bool) { healthy = value }
@@ -418,6 +525,30 @@ struct SpendingDecisionTests {
         await monitor.refresh()
         #expect(monitor.isConnected == false)
         #expect(monitor.statusLabel == "Bridge offline")
+
+        // Verify a slow older refresh cannot overwrite a newer refresh result.
+        actor Gate {
+            var calls = 0
+            func nextCall() -> Int {
+                calls += 1
+                return calls
+            }
+        }
+        let gate = Gate()
+        let racedMonitor = BridgeStatusMonitor(healthCheck: {
+            let call = await gate.nextCall()
+            if call == 1 {
+                try? await Task.sleep(for: .milliseconds(80))
+                return false
+            }
+            return true
+        })
+        racedMonitor.triggerRefresh()
+        try? await Task.sleep(for: .milliseconds(10))
+        await racedMonitor.refresh()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(racedMonitor.isConnected == true)
+        #expect(racedMonitor.statusLabel == "Bridge connected")
     }
 
     // MARK: - Helpers

@@ -227,5 +227,12 @@ private func withAnalysisLedger(_ body: (Ledger, Ledger) throws -> Void) throws 
         #expect(throws: LedgerError.self) {
             _ = try reader.query(sql: "SELECT payee FROM spending", arguments: [.text("extra")])
         }
+
+        let nulText = "A\0B"
+        let roundTrip = try reader.query(
+            sql: "SELECT ? AS raw, (? = 'A') AS equals_prefix",
+            arguments: [.text(nulText), .text(nulText)]
+        )
+        #expect(roundTrip.rows == [[.text(nulText), .integer(0)]])
     }
 }

@@ -100,17 +100,24 @@ public enum SpendingAnswerFormatter {
         }
 
         if spec.measure == .list {
-            let items = result.rows.prefix(5).map { row -> String in
+            let displayLimit = spec.limit ?? 5
+            let displayedRows = result.rows.prefix(displayLimit)
+            let items = displayedRows.map { row -> String in
                 let payee = textValue(row["payee"])
                 let money = formatMoney(cents: intValue(row["amount_cents"]), currency: textValue(row["currency"]))
                 let date = textValue(row["reporting_date"])
                 return "\(payee) \(money) (\(date))"
             }
+            if displayedRows.count < result.rows.count {
+                return "Found \(result.rows.count) entries \(scope) (showing first \(displayedRows.count)): \(items.joined(separator: ", "))."
+            }
             return "Found \(result.rows.count) entries \(scope): \(items.joined(separator: ", "))."
         }
 
         if let groupBy = spec.groupBy {
-            let items = result.rows.prefix(5).map { row -> String in
+            let displayLimit = spec.limit ?? 5
+            let displayedRows = result.rows.prefix(displayLimit)
+            let items = displayedRows.map { row -> String in
                 let key = textValue(row["group_key"])
                 let currency = textValue(row["currency"])
                 let val: String
@@ -125,6 +132,9 @@ public enum SpendingAnswerFormatter {
                 return "\(key) \(val)"
             }
             let label = spec.measure.rawValue.replacingOccurrences(of: "_", with: " ")
+            if displayedRows.count < result.rows.count {
+                return "Spending \(label) by \(groupBy.rawValue) \(scope) (showing top \(displayedRows.count) of \(result.rows.count)): \(items.joined(separator: ", "))."
+            }
             return "Spending \(label) by \(groupBy.rawValue) \(scope): \(items.joined(separator: ", "))."
         }
 

@@ -14,6 +14,7 @@ final class BridgeStatusMonitor: ObservableObject {
 
     private let healthCheck: @Sendable () async -> Bool
     private var refreshTask: Task<Void, Never>?
+    private var refreshGeneration: UInt64 = 0
 
     init(healthCheck: @escaping @Sendable () async -> Bool = BridgeStatusMonitor.defaultHealthCheck) {
         self.healthCheck = healthCheck
@@ -24,21 +25,32 @@ final class BridgeStatusMonitor: ObservableObject {
     }
 
     private static func defaultHealthCheck() async -> Bool {
-        guard let client = try? DecisionBridgeClient() else { return false }
-        return await client.checkHealth()
+        await DecisionBridgeClient().checkHealth()
     }
 
     func refresh() async {
-        let healthy = await healthCheck()
-        guard !Task.isCancelled else { return }
-        isConnected = healthy
+        let task = startRefreshTask()
+        await task.value
     }
 
     func triggerRefresh() {
+        _ = startRefreshTask()
+    }
+
+    @discardableResult
+    private func startRefreshTask() -> Task<Void, Never> {
         refreshTask?.cancel()
-        refreshTask = Task { [weak self] in
-            await self?.refresh()
+        refreshGeneration &+= 1
+        let generation = refreshGeneration
+        let check = healthCheck
+        let task = Task { [weak self] in
+            let healthy = await check()
+            guard !Task.isCancelled else { return }
+            guard let self, self.refreshGeneration == generation else { return }
+            self.isConnected = healthy
         }
+        refreshTask = task
+        return task
     }
 }
 

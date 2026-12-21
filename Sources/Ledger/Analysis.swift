@@ -158,8 +158,10 @@ private final class AnalysisDatabase {
             case .real(let value):
                 bindStatus = sqlite3_bind_double(statement, position, value)
             case .text(let value):
-                bindStatus = value.withCString { cString in
-                    sqlite3_bind_text(statement, position, cString, -1, transient)
+                let utf8 = Array(value.utf8)
+                bindStatus = utf8.withUnsafeBytes { buffer in
+                    let pointer = buffer.baseAddress?.assumingMemoryBound(to: CChar.self)
+                    return sqlite3_bind_text(statement, position, pointer, Int32(utf8.count), transient)
                 }
             case .blob(let value):
                 bindStatus = value.withUnsafeBytes { buffer in

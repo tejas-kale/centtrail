@@ -48,15 +48,39 @@ public enum SpendingLedgerQuery {
 
         if spec.measure == .budgetLeft {
             try validateBudgetSpec(spec, currentMonth: currentMonth)
+            let dateJoinClause: String
+            if let period = spec.period {
+                dateJoinClause = "spending.reporting_date >= ? AND spending.reporting_date <= ?"
+                arguments.append(.text(period.start))
+                arguments.append(.text(period.end))
+            } else {
+                dateJoinClause = "substr(spending.reporting_date, 1, 7) = ?"
+                arguments.append(.text(currentMonth))
+            }
+
+            whereClauses.append("category.is_removed = 0 AND category.counts_as_spending = 1")
             if spec.currency != .both {
-                whereClauses.append("currency = ?")
+                whereClauses.append("budget.currency = ?")
                 arguments.append(.text(spec.currency.rawValue))
             }
             if !spec.filters.category.isEmpty {
-                whereClauses.append(inClause(column: "category", values: spec.filters.category, arguments: &arguments))
+                whereClauses.append(inClause(column: "category.name", values: spec.filters.category, arguments: &arguments))
             }
-            let whereSQL = whereClauses.isEmpty ? "" : " WHERE \(whereClauses.joined(separator: " AND "))"
-            var sql = "SELECT category, currency, budget_cents, spent_cents, (budget_cents - spent_cents) AS remaining_cents FROM budgets\(whereSQL) ORDER BY currency ASC, category ASC"
+            let whereSQL = " WHERE \(whereClauses.joined(separator: " AND "))"
+            var sql = """
+                SELECT category.name AS category, \
+                budget.currency AS currency, \
+                budget.amount_cents AS budget_cents, \
+                COALESCE(SUM(spending.amount_cents), 0) AS spent_cents, \
+                (budget.amount_cents - COALESCE(SUM(spending.amount_cents), 0)) AS remaining_cents \
+                FROM budget \
+                JOIN effective_category AS category ON category.id = budget.category_id \
+                LEFT JOIN spending ON spending.category_id = budget.category_id \
+                AND spending.currency = budget.currency \
+                AND \(dateJoinClause)\(whereSQL) \
+                GROUP BY budget.id \
+                ORDER BY budget.currency ASC, category.name ASC
+                """
             if let limit = spec.limit {
                 sql += " LIMIT ?"
                 arguments.append(.integer(Int64(limit)))
@@ -84,11 +108,11 @@ public enum SpendingLedgerQuery {
         }
 
         let whereSQL = whereClauses.isEmpty ? "" : " WHERE \(whereClauses.joined(separator: " AND "))"
-        let direction = (spec.sort?.direction == "asc") ? "ASC" : "DESC"
+        let direction = (spec.sort?.direction == .asc) ? "ASC" : "DESC"
 
         if spec.measure == .list {
-            let sortBy = spec.sort?.by ?? "date"
-            let orderSQL = sortBy == "amount"
+            let sortBy = spec.sort?.by ?? .date
+            let orderSQL = sortBy == .amount
                 ? "amount_cents \(direction), reporting_date DESC"
                 : "reporting_date \(direction), amount_cents DESC"
             let rowLimit = spec.limit ?? 5

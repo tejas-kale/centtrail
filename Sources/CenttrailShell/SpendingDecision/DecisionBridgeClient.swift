@@ -1,5 +1,4 @@
 #if os(macOS)
-import Darwin
 import Foundation
 
 public enum DecisionBridgeError: Error, LocalizedError, Equatable, Sendable {
@@ -125,7 +124,9 @@ private final class LoopbackOnlySessionDelegate: NSObject, URLSessionTaskDelegat
 }
 
 public struct DecisionBridgeClient: Sendable {
-    public static let defaultBaseURLString = "http://127.0.0.1:47616"
+    public static let fixedHost = "127.0.0.1"
+    public static let fixedPort = 47616
+    public static let defaultBaseURLString = "http://\(fixedHost):\(fixedPort)"
     public static let defaultTimeout: TimeInterval = 30.0
     public static let healthTimeout: TimeInterval = 5.0
     public static let bridgeHeaderName = "X-Decision-Bridge"
@@ -136,49 +137,34 @@ public struct DecisionBridgeClient: Sendable {
     private let transport: DecisionBridgeTransport
 
     public init(
-        baseURLString: String = DecisionBridgeClient.defaultBaseURLString,
         timeout: TimeInterval = DecisionBridgeClient.defaultTimeout,
         transport: DecisionBridgeTransport? = nil
-    ) throws {
-        self.baseURLString = try Self.validateLoopbackURL(baseURLString)
+    ) {
+        self.baseURLString = Self.defaultBaseURLString
         self.timeout = timeout
         self.transport = transport ?? Self.defaultTransport
     }
 
-    public static func validateLoopbackURL(_ urlString: String) throws -> String {
+    public static func validateEndpointURL(_ urlString: String) throws -> String {
         guard let components = URLComponents(string: urlString) else {
             throw DecisionBridgeError.loopbackViolation("Invalid URL: \(urlString)")
         }
         guard components.scheme?.lowercased() == "http" else {
             throw DecisionBridgeError.loopbackViolation(
-                "Only http loopback URLs are allowed, got scheme \(components.scheme ?? "nil")."
+                "Only http://\(fixedHost):\(fixedPort) is allowed, got scheme \(components.scheme ?? "nil")."
             )
         }
-        guard let host = components.host, !host.isEmpty else {
-            throw DecisionBridgeError.loopbackViolation("Missing host in URL \(urlString).")
+        guard components.host == fixedHost else {
+            throw DecisionBridgeError.loopbackViolation(
+                "Refusing host \(components.host ?? "nil"); only \(fixedHost) is allowed."
+            )
         }
-        guard isLoopbackHost(host) else {
-            throw DecisionBridgeError.loopbackViolation("Refusing non-loopback host \(host).")
+        guard components.port == fixedPort else {
+            throw DecisionBridgeError.loopbackViolation(
+                "Refusing port \(components.port.map(String.init) ?? "nil"); only \(fixedPort) is allowed."
+            )
         }
         return urlString.hasSuffix("/") ? String(urlString.dropLast()) : urlString
-    }
-
-    private static func isLoopbackHost(_ rawHost: String) -> Bool {
-        let host = rawHost.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
-        if host == "localhost" { return true }
-        var ipv4 = in_addr()
-        if inet_pton(AF_INET, host, &ipv4) == 1 {
-            // 127.0.0.0/8 in host byte order.
-            let address = UInt32(bigEndian: ipv4.s_addr)
-            return (address & 0xFF00_0000) == 0x7F00_0000
-        }
-        var ipv6 = in6_addr()
-        if inet_pton(AF_INET6, host, &ipv6) == 1 {
-            let bytes = withUnsafeBytes(of: &ipv6) { Array($0) }
-            let isIPv6Loopback = bytes.prefix(15).allSatisfy { $0 == 0 } && bytes[15] == 1
-            return isIPv6Loopback
-        }
-        return false
     }
 
     private static func defaultTransport(
@@ -223,8 +209,18 @@ public struct DecisionBridgeClient: Sendable {
 
     public func checkHealth(timeout: TimeInterval = DecisionBridgeClient.healthTimeout) async -> Bool {
         do {
-            let json = try await requestJSON(method: "GET", path: "/health", body: nil, timeout: timeout)
-            return (json["ok"] as? Bool) == true
+            let (statusCode, json) = try await requestJSONWithStatus(
+                method: "GET",
+                path: "/health",
+                body: nil,
+                timeout: timeout
+            )
+            guard statusCode == 200 else { return false }
+            guard let okNumber = json["ok"] as? NSNumber,
+                  CFGetTypeID(okNumber) == CFBooleanGetTypeID() else {
+                return false
+            }
+            return okNumber.boolValue
         } catch {
             return false
         }
@@ -262,8 +258,17 @@ public struct DecisionBridgeClient: Sendable {
         body: [String: Any]?,
         timeout: TimeInterval
     ) async throws -> [String: Any] {
+        try await requestJSONWithStatus(method: method, path: path, body: body, timeout: timeout).json
+    }
+
+    private func requestJSONWithStatus(
+        method: String,
+        path: String,
+        body: [String: Any]?,
+        timeout: TimeInterval
+    ) async throws -> (statusCode: Int, json: [String: Any]) {
         let fullURLString = "\(baseURLString)\(path)"
-        _ = try Self.validateLoopbackURL(fullURLString)
+        _ = try Self.validateEndpointURL(fullURLString)
         guard let url = URL(string: fullURLString) else {
             throw DecisionBridgeError.loopbackViolation("Invalid URL: \(fullURLString)")
         }
@@ -294,7 +299,7 @@ public struct DecisionBridgeClient: Sendable {
         guard let object = parsed as? [String: Any] else {
             throw DecisionBridgeError.protocolError("Bridge response was not a JSON object.")
         }
-        return object
+        return (response.statusCode, object)
     }
 
     static func adaptSystemOneAnswer(

@@ -54,11 +54,22 @@ public struct SpendingQueryFilters: Codable, Equatable, Sendable {
     }
 }
 
-public struct SpendingSort: Codable, Equatable, Sendable {
-    public let by: String
-    public let direction: String
+public enum SpendingSortField: String, CaseIterable, Codable, Equatable, Sendable {
+    case amount
+    case count
+    case date
+}
 
-    public init(by: String, direction: String) {
+public enum SpendingSortDirection: String, CaseIterable, Codable, Equatable, Sendable {
+    case asc
+    case desc
+}
+
+public struct SpendingSort: Codable, Equatable, Sendable {
+    public let by: SpendingSortField
+    public let direction: SpendingSortDirection
+
+    public init(by: SpendingSortField, direction: SpendingSortDirection) {
         self.by = by
         self.direction = direction
     }
@@ -123,7 +134,7 @@ public struct SpendingQuerySpec: Equatable, Sendable {
                 "payee": filters.payee,
                 "account": filters.account,
             ],
-            "sort": sort.map { ["by": $0.by, "direction": $0.direction] } ?? NSNull(),
+            "sort": sort.map { ["by": $0.by.rawValue, "direction": $0.direction.rawValue] } ?? NSNull(),
             "limit": limit ?? NSNull(),
         ]
         let data = try JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])
