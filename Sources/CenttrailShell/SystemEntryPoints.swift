@@ -2,6 +2,7 @@ import AppIntents
 import Foundation
 import Interpreter
 import Ledger
+import SwiftUI
 
 @MainActor
 final class CenttrailEntryTrigger {
@@ -63,7 +64,7 @@ public struct RecordEntryIntent: AppIntent {
         self.text = text
     }
 
-    public func perform() async throws -> some IntentResult & ProvidesDialog {
+    public func perform() async throws -> some IntentResult & ProvidesDialog & ShowsSnippetView {
         let entryText: String
         if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             entryText = text
@@ -72,7 +73,10 @@ public struct RecordEntryIntent: AppIntent {
         }
         let (ledger, today) = try CaptureModel.openDefaultLedger()
         let dialog = try await Self.record(entryText, in: ledger, today: today)
-        return .result(dialog: IntentDialog("\(dialog)"))
+        return .result(
+            dialog: IntentDialog("\(dialog)"),
+            view: IntentResponseSnippetView(prompt: nil, response: dialog)
+        )
     }
 
     static func record(_ text: String, in ledger: Ledger, today: ReportingDate) async throws -> String {
@@ -129,7 +133,7 @@ public struct AskSpendingIntent: AppIntent {
         self.question = question
     }
 
-    public func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
+    public func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> & ShowsSnippetView {
         let askedQuestion: String
         if let question, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             askedQuestion = question
@@ -141,7 +145,11 @@ public struct AskSpendingIntent: AppIntent {
         let (ledger, today) = try CaptureModel.openDefaultLedgerReadOnly()
         let client = DecisionBridgeClient()
         let response = try await Self.answer(askedQuestion, in: ledger, today: today, client: client)
-        return .result(value: response, dialog: IntentDialog("\(response)"))
+        return .result(
+            value: response,
+            dialog: IntentDialog("\(response)"),
+            view: IntentResponseSnippetView(prompt: askedQuestion, response: response)
+        )
     }
 
     static func answer(
@@ -170,6 +178,27 @@ public struct AskSpendingIntent: AppIntent {
     }
 }
 #endif
+
+private struct IntentResponseSnippetView: View {
+    let prompt: String?
+    let response: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let prompt, !prompt.isEmpty {
+                Text(prompt)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Text(response)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+    }
+}
 
 /// Exposes package intents to each signed app host.
 /// AppShortcutsProvider must live in each host app target so Xcode extracts autoShortcuts.
