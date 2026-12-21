@@ -203,3 +203,29 @@ private func withAnalysisLedger(_ body: (Ledger, Ledger) throws -> Void) throws 
         #expect(schema.contains("view transfers_with_rate:"))
     }
 }
+
+@Test func analysisBindsParameterizedArgumentsSafelyAndRejectsMismatchedCount() throws {
+    try withAnalysisLedger { writer, reader in
+        _ = try recordEntry(writer, cents: 1250, kind: .expense, payee: "Lidl", date: "2026-11-15", category: "Supermarket")
+        _ = try recordEntry(writer, cents: 3500, kind: .expense, payee: "O'Brien's", date: "2026-11-16", category: "Supermarket")
+
+        let matched = try reader.query(
+            sql: "SELECT payee, amount_cents FROM spending WHERE payee = ? AND amount_cents >= ? ORDER BY payee",
+            arguments: [.text("O'Brien's"), .integer(1000)]
+        )
+        #expect(matched.rows == [[.text("O'Brien's"), .integer(3500)]])
+
+        let injection = try reader.query(
+            sql: "SELECT payee FROM spending WHERE payee = ?",
+            arguments: [.text("Lidl' OR '1'='1")]
+        )
+        #expect(injection.rows.isEmpty)
+
+        #expect(throws: LedgerError.self) {
+            _ = try reader.query(sql: "SELECT payee FROM spending WHERE payee = ?", arguments: [])
+        }
+        #expect(throws: LedgerError.self) {
+            _ = try reader.query(sql: "SELECT payee FROM spending", arguments: [.text("extra")])
+        }
+    }
+}

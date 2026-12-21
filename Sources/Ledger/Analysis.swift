@@ -63,11 +63,11 @@ extension Ledger {
 
     /// Runs one read-only statement. Every query opens a fresh snapshot of the
     /// live file, so subsequent queries see newly committed WAL transactions.
-    public func query(sql: String, limit: Int = 100) throws -> AnalysisResult {
+    public func query(sql: String, arguments: [AnalysisValue] = [], limit: Int = 100) throws -> AnalysisResult {
         guard let path = connection.path else {
             throw LedgerError(message: "Analysis requires an on-disk ledger.")
         }
-        return try AnalysisDatabase(path: path).query(sql: sql, limit: limit)
+        return try AnalysisDatabase(path: path).query(sql: sql, arguments: arguments, limit: limit)
     }
 }
 
@@ -110,7 +110,7 @@ private final class AnalysisDatabase {
 
     deinit { sqlite3_close(handle) }
 
-    func query(sql: String, limit: Int) throws -> AnalysisResult {
+    func query(sql: String, arguments: [AnalysisValue] = [], limit: Int) throws -> AnalysisResult {
         guard (1...500).contains(limit) else { throw LedgerError(message: "Choose a row limit from 1 to 500.") }
         guard !sql.contains("\0"), sql.utf8.count <= 100_000 else {
             throw LedgerError(message: "SQL must contain no NUL characters and be at most 100,000 bytes.")
@@ -143,6 +143,34 @@ private final class AnalysisDatabase {
         }
         guard sqlite3_stmt_readonly(statement) != 0, sqlite3_column_count(statement) > 0 else {
             throw LedgerError(message: "Only a read-only query returning columns is allowed.")
+        }
+        let expectedCount = Int(sqlite3_bind_parameter_count(statement))
+        guard expectedCount == arguments.count else {
+            throw LedgerError(message: "SQL parameter count (\(expectedCount)) does not match bound arguments (\(arguments.count)).")
+        }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (index, argument) in arguments.enumerated() {
+            let position = Int32(index + 1)
+            let bindStatus: Int32
+            switch argument {
+            case .integer(let value):
+                bindStatus = sqlite3_bind_int64(statement, position, value)
+            case .real(let value):
+                bindStatus = sqlite3_bind_double(statement, position, value)
+            case .text(let value):
+                bindStatus = value.withCString { cString in
+                    sqlite3_bind_text(statement, position, cString, -1, transient)
+                }
+            case .blob(let value):
+                bindStatus = value.withUnsafeBytes { buffer in
+                    sqlite3_bind_blob(statement, position, buffer.baseAddress, Int32(buffer.count), transient)
+                }
+            case .null:
+                bindStatus = sqlite3_bind_null(statement, position)
+            }
+            guard bindStatus == SQLITE_OK else {
+                throw error()
+            }
         }
         let count = sqlite3_column_count(statement)
         let columns = (0..<count).map { String(cString: sqlite3_column_name(statement, $0)) }

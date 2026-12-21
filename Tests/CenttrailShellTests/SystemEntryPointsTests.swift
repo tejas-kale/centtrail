@@ -164,4 +164,60 @@ struct SystemEntryPointsTests {
         #expect(!dialog.contains("EUR"))
         #expect(dialog.contains("Chai Point"))
     }
+
+    #if os(macOS)
+    @Test func askSpendingIntentNeverOpensAppAndIsRegisteredInAppShortcuts() {
+        #expect(AskSpendingIntent.openAppWhenRun == false)
+        #expect(CenttrailShortcuts.appShortcuts.count >= 3)
+    }
+
+    @Test func askSpendingIntentReturnsOfflineMessageWhenBridgeUnavailable() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let ledger = try Ledger.open(at: directory.appendingPathComponent("ledger.sqlite"))
+        let today = try #require(ReportingDate(iso8601: "2026-11-15"))
+
+        let offlineClient = try DecisionBridgeClient(transport: { _, _, _, _, _ in
+            throw DecisionBridgeError.unavailable("connection refused")
+        })
+        let reply = try await AskSpendingIntent.answer(
+            "How much did I spend this month?",
+            in: ledger,
+            today: today,
+            client: offlineClient
+        )
+        #expect(reply == "Decision bridge is not running on this Mac.")
+    }
+
+    @Test func askSpendingIntentSpeaksFollowUpAndUnanswerableSentences() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let ledger = try Ledger.open(at: directory.appendingPathComponent("ledger.sqlite"))
+        let today = try #require(ReportingDate(iso8601: "2026-11-15"))
+
+        let unanswerableClient = try DecisionBridgeClient(transport: { _, _, _, _, _ in
+            let data = try JSONSerialization.data(withJSONObject: [
+                "model": "test",
+                "answers": [
+                    "answerable": ["type": "noul", "value": false, "probabilities": ["yes": 0.05, "no": 0.95]],
+                    "measure": ["type": "choice", "value": "total", "probabilities": ["total": 0.9, "count": 0.1]],
+                    "group_by": ["type": "choice", "value": "none", "probabilities": ["none": 0.9, "category": 0.1]],
+                    "period_type": ["type": "choice", "value": "this_month", "probabilities": ["this_month": 0.9, "last_month": 0.1]],
+                    "currency": ["type": "choice", "value": "both", "probabilities": ["both": 0.9, "EUR": 0.1]],
+                    "category": ["type": "choice", "value": "none", "probabilities": ["none": 0.9, "Supermarket": 0.1]],
+                ],
+            ])
+            return BridgeHTTPResponse(statusCode: 200, body: data)
+        })
+        let reply = try await AskSpendingIntent.answer(
+            "What is the weather tomorrow?",
+            in: ledger,
+            today: today,
+            client: unanswerableClient
+        )
+        #expect(reply == "I can only answer questions about your Centtrail spending and monthly budgets.")
+    }
+    #endif
 }

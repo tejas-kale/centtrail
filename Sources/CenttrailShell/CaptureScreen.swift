@@ -326,21 +326,32 @@ final class CaptureModel: ObservableObject {
 
 public struct CaptureRoot: View {
     @StateObject private var loader = LedgerLoader()
+    #if os(macOS)
+    @StateObject private var bridgeStatus = BridgeStatusMonitor()
+    #endif
 
     public init() {}
 
     public var body: some View {
-        if let model = loader.model {
-            AppTabShell(model: model)
-        } else if let failure = loader.failure {
-            ContentUnavailableView(
-                "The ledger could not be opened",
-                systemImage: "exclamationmark.triangle",
-                description: Text(failure)
-            )
-        } else {
-            ProgressView("Opening the ledger")
+        Group {
+            if let model = loader.model {
+                AppTabShell(model: model)
+            } else if let failure = loader.failure {
+                ContentUnavailableView(
+                    "The ledger could not be opened",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text(failure)
+                )
+            } else {
+                ProgressView("Opening the ledger")
+            }
         }
+        #if os(macOS)
+        .overlay(alignment: .bottomLeading) {
+            BridgeStatusIndicator(monitor: bridgeStatus)
+                .padding(12)
+        }
+        #endif
     }
 }
 
