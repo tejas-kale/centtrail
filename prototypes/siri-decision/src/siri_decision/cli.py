@@ -132,7 +132,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     except BridgeUnavailableError as exc:
         print(f"Decision server is not running ({exc}).", file=sys.stderr)
         return 2
-    print(report.format_text())
+    print(report.format_text(verbose=args.verbose))
     return 0
 
 
@@ -232,6 +232,7 @@ def build_parser() -> argparse.ArgumentParser:
     eval_p.add_argument("--bridge-url", default=None, help="Loopback URL for the decision server.")
     eval_p.add_argument("--standin", action="store_true", help="Use in-process rule stand-in instead of HTTP bridge.")
     eval_p.add_argument("--tie-margin", type=float, default=DEFAULT_TIE_MARGIN, help="Minimum top-2 probability margin.")
+    eval_p.add_argument("--verbose", action="store_true", help="Print follow-up text and per-decision mismatches.")
     eval_p.set_defaults(func=_cmd_eval)
 
     cmp_p = sub.add_parser(

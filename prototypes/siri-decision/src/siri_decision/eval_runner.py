@@ -19,6 +19,9 @@ class CaseFailure:
     expected_spec: dict[str, Any] | None
     actual_spec: dict[str, Any] | None
     status: str
+    follow_up: str | None = None
+    decision_mismatches: dict[str, tuple[Any, Any]] | None = None
+    verification_yes_prob: float | None = None
 
 
 @dataclass(frozen=True)
@@ -32,7 +35,7 @@ class EvaluationReport:
     p95_latency_ms: float
     failures: list[CaseFailure]
 
-    def format_text(self) -> str:
+    def format_text(self, *, verbose: bool = False) -> str:
         lines = [
             f"Evaluated {self.total_cases} questions:",
             f"  Overall spec accuracy: {self.exact_matches}/{self.total_cases} ({self.overall_accuracy * 100:.1f}%)",
@@ -44,8 +47,20 @@ class EvaluationReport:
             lines.append(f"    {name:12s}: {correct}/{total} ({acc * 100:.1f}%)")
         if self.failures:
             lines.append(f"  Mismatches ({len(self.failures)}):")
-            for fail in self.failures[:10]:
+            shown = self.failures if verbose else self.failures[:10]
+            for fail in shown:
                 lines.append(f"    - {fail.case_id}: {fail.question} (status={fail.status})")
+                if verbose:
+                    if fail.follow_up:
+                        lines.append(f"      follow_up: {fail.follow_up}")
+                    if fail.decision_mismatches:
+                        diffs = ", ".join(
+                            f"{k}: got {got!r} (expected {exp!r})"
+                            for k, (exp, got) in fail.decision_mismatches.items()
+                        )
+                        lines.append(f"      decisions: {diffs}")
+                    if fail.verification_yes_prob is not None:
+                        lines.append(f"      spec_matches yes={fail.verification_yes_prob:.2f}")
         return "\n".join(lines)
 
 
@@ -71,6 +86,7 @@ def run_evaluation(
         latencies.append(outcome.latency_ms)
 
         expected_decisions: dict[str, Any] = case.get("expected_decisions", {})
+        mismatched_decisions: dict[str, tuple[Any, Any]] = {}
         for dec_name, expected_val in expected_decisions.items():
             decision_total[dec_name] = decision_total.get(dec_name, 0) + 1
             if dec_name in outcome.decisions:
@@ -81,6 +97,8 @@ def run_evaluation(
                 actual_val = None
             if actual_val == expected_val:
                 decision_correct[dec_name] = decision_correct.get(dec_name, 0) + 1
+            else:
+                mismatched_decisions[dec_name] = (expected_val, actual_val)
 
         expected_spec = case.get("expected_spec")
         actual_spec = outcome.spec.to_dict() if outcome.spec is not None else None
@@ -92,6 +110,11 @@ def run_evaluation(
         if matched:
             exact_matches += 1
         else:
+            verify_yes = (
+                outcome.verification.probabilities.get("yes")
+                if outcome.verification is not None
+                else None
+            )
             failures.append(
                 CaseFailure(
                     case_id=str(case.get("id", "?")),
@@ -99,6 +122,9 @@ def run_evaluation(
                     expected_spec=expected_spec,
                     actual_spec=actual_spec,
                     status=outcome.status,
+                    follow_up=outcome.follow_up,
+                    decision_mismatches=mismatched_decisions or None,
+                    verification_yes_prob=verify_yes,
                 )
             )
 

@@ -201,7 +201,8 @@ class RuleDecisionBackend:
             for opt in options:
                 if opt == "none":
                     continue
-                if re.search(rf"\b{re.escape(opt.lower())}\b", lowered):
+                stem = opt.lower().rstrip("s")
+                if re.search(rf"\b(?:{re.escape(opt.lower())}|{re.escape(stem)})\b", lowered):
                     scores[opt] = 4.0
                     matched = True
             if not matched and "none" in scores:

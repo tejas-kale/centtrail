@@ -63,33 +63,35 @@ def _build_decision_questions(
         },
         "period_type": {
             "type": "choice",
-            "instructions": "What time period does the question ask about?",
+            "instructions": "What time period does the question ask about? Choose 'this_month' when no period is mentioned.",
             "criteria": {
-                "this_month": "The current calendar month up to today.",
+                "this_month": "The current calendar month up to today (default when no time period is mentioned).",
                 "last_month": "The previous calendar month.",
                 "this_year": "The current calendar year up to today.",
                 "last_n_days": "A rolling window of the last N days or weeks.",
                 "named_month": "A specific named calendar month such as October or November 2025.",
-                "all_time": "All recorded history with no date filter.",
+                "all_time": "Only when the question explicitly asks for all time, ever, or overall.",
             },
         },
         "currency": {
             "type": "choice",
-            "instructions": "Which currency should be queried?",
+            "instructions": "Which currency is explicitly named in the question? Choose 'both' when no currency is mentioned.",
             "criteria": {
-                "EUR": "Euros only.",
-                "INR": "Indian rupees only.",
-                "both": "Both EUR and INR, reported separately (default when no currency is named).",
+                "EUR": "Only when EUR, euro, euros, or € is explicitly mentioned.",
+                "INR": "Only when INR, rupee, rupees, or ₹ is explicitly mentioned.",
+                "both": "Default when no currency is explicitly mentioned (do not infer currency from a bank, payee, or account name).",
             },
         },
     }
     if categories:
-        category_criteria = {"none": "No category filter."}
+        category_criteria = {
+            "none": "No spending category is explicitly named (do not infer a category from a payee, store, or merchant name)."
+        }
         for cat in categories:
-            category_criteria[cat] = f"Filter to the {cat} spending category."
+            category_criteria[cat] = f"The question explicitly names the {cat} category."
         questions["category"] = {
             "type": "choice",
-            "instructions": "Which spending category filter applies, if any?",
+            "instructions": "Which spending category is explicitly named in the question? Choose 'none' if only a payee or account is mentioned.",
             "criteria": category_criteria,
         }
     if payee_shortlist:
@@ -269,6 +271,8 @@ class SpendingDecisionPipeline:
         # Final noul verification: fail closed unless decisively yes.
         verify_state = (
             f"Today's date: {ref_date.isoformat()}\n"
+            f"Defaults: this_month when no period is named; currency='both' when no currency is named; "
+            f"empty category/payee/account filters unless explicitly named.\n"
             f"User question: {question}\n"
             f"Proposed query spec: {json.dumps(spec.to_dict(), sort_keys=True)}"
         )
