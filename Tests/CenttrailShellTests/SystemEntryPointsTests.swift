@@ -77,6 +77,7 @@ struct SystemEntryPointsTests {
 
     @Test func recordEntryIntentNeverOpensApp() {
         #expect(RecordEntryIntent.openAppWhenRun == false)
+        #expect(RecordEntryIntent().text == nil)
     }
 
     @Test func recordEntryIntentSavesKnownPayeeAndConfirmsDetails() async throws {
@@ -166,6 +167,7 @@ struct SystemEntryPointsTests {
     #if os(macOS)
     @Test func askSpendingIntentNeverOpensApp() {
         #expect(AskSpendingIntent.openAppWhenRun == false)
+        #expect(AskSpendingIntent().question == nil)
     }
 
     @Test func appShortcutsProvidersLiveInHostAppTargetsOnly() throws {
@@ -191,9 +193,11 @@ struct SystemEntryPointsTests {
         #expect(macSource.contains("AddExpenseIntent()"))
         #expect(macSource.contains("RecordEntryIntent()"))
         #expect(macSource.contains("AskSpendingIntent()"))
+        #expect(macSource.contains("CenttrailShortcuts.updateAppShortcutParameters()"))
         #expect(iosSource.contains(": AppShortcutsProvider"))
         #expect(iosSource.contains("AddExpenseIntent()"))
         #expect(iosSource.contains("RecordEntryIntent()"))
+        #expect(iosSource.contains("CenttrailShortcuts.updateAppShortcutParameters()"))
     }
 
     @Test func askSpendingIntentOpensLedgerReadOnlyAndReturnsOfflineMessageWhenBridgeUnavailable() async throws {
