@@ -42,47 +42,73 @@ def _build_decision_questions(
         "measure": {
             "type": "choice",
             "instructions": "Which measure is the user asking for?",
-            "options": ["total", "count", "average", "list", "budget_left"],
+            "criteria": {
+                "total": "Total amount spent (sum of expenses).",
+                "count": "Number of spending entries or transactions.",
+                "average": "Average amount per spending entry.",
+                "list": "List of individual spending entries.",
+                "budget_left": "Remaining monthly budget allowance for a category.",
+            },
         },
         "group_by": {
             "type": "choice",
             "instructions": "How should the results be grouped?",
-            "options": ["none", "category", "payee", "account", "month"],
+            "criteria": {
+                "none": "No grouping; return a single aggregate or list.",
+                "category": "Group results by spending category.",
+                "payee": "Group results by payee or merchant.",
+                "account": "Group results by bank or cash account.",
+                "month": "Group results by calendar month.",
+            },
         },
         "period_type": {
             "type": "choice",
             "instructions": "What time period does the question ask about?",
-            "options": [
-                "this_month",
-                "last_month",
-                "this_year",
-                "last_n_days",
-                "named_month",
-                "all_time",
-            ],
-        },
-        "category": {
-            "type": "choice",
-            "instructions": "Which spending category filter applies, if any?",
-            "options": ["none", *categories],
+            "criteria": {
+                "this_month": "The current calendar month up to today.",
+                "last_month": "The previous calendar month.",
+                "this_year": "The current calendar year up to today.",
+                "last_n_days": "A rolling window of the last N days or weeks.",
+                "named_month": "A specific named calendar month such as October or November 2025.",
+                "all_time": "All recorded history with no date filter.",
+            },
         },
         "currency": {
             "type": "choice",
             "instructions": "Which currency should be queried?",
-            "options": ["EUR", "INR", "both"],
+            "criteria": {
+                "EUR": "Euros only.",
+                "INR": "Indian rupees only.",
+                "both": "Both EUR and INR, reported separately (default when no currency is named).",
+            },
         },
     }
+    if categories:
+        category_criteria = {"none": "No category filter."}
+        for cat in categories:
+            category_criteria[cat] = f"Filter to the {cat} spending category."
+        questions["category"] = {
+            "type": "choice",
+            "instructions": "Which spending category filter applies, if any?",
+            "criteria": category_criteria,
+        }
     if payee_shortlist:
+        payee_criteria = {"none": "No payee filter."}
+        for payee in payee_shortlist:
+            payee_criteria[payee] = f"Filter to expenses paid to {payee}."
         questions["payee"] = {
             "type": "choice",
             "instructions": "Which payee filter applies, if any?",
-            "options": ["none", *payee_shortlist],
+            "criteria": payee_criteria,
         }
     if account_shortlist:
+        account_criteria = {"none": "No account filter."}
+        for account in account_shortlist:
+            account_criteria[account] = f"Filter to expenses paid from the {account} account."
         questions["account"] = {
             "type": "choice",
             "instructions": "Which account filter applies, if any?",
-            "options": ["none", *account_shortlist],
+            "criteria": account_criteria,
         }
     return questions
 
@@ -181,7 +207,7 @@ class SpendingDecisionPipeline:
         period_type = str(answers["period_type"].value)
         currency = str(answers["currency"].value)
 
-        raw_category = str(answers["category"].value)
+        raw_category = str(answers["category"].value) if "category" in answers else "none"
         categories_filter = [] if raw_category == "none" else [raw_category]
 
         raw_payee = str(answers["payee"].value) if "payee" in answers else "none"

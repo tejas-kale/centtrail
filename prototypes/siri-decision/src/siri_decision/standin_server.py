@@ -58,7 +58,11 @@ class RuleDecisionBackend:
             if q_type == "noul":
                 answers[name] = self._answer_noul(name, lowered, state)
             elif q_type == "choice":
-                options = list(q_def.get("options") or [])
+                criteria = q_def.get("criteria")
+                if isinstance(criteria, dict):
+                    options = list(criteria.keys())
+                else:
+                    options = list(q_def.get("options") or [])
                 answers[name] = self._answer_choice(name, lowered, options)
             else:
                 answers[name] = {
