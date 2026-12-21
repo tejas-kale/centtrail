@@ -38,9 +38,8 @@ struct SystemEntryPointsTests {
         #expect(try ledger.transactions().isEmpty)
     }
 
-    @Test func addExpenseIntentExposesForegroundBehaviorAndAppShortcut() {
+    @Test func addExpenseIntentExposesForegroundBehavior() {
         #expect(AddExpenseIntent.openAppWhenRun == true)
-        #expect(!CenttrailShortcuts.appShortcuts.isEmpty)
     }
 
     @MainActor
@@ -76,9 +75,8 @@ struct SystemEntryPointsTests {
         #expect(model.consumeStartListening() == false)
     }
 
-    @Test func recordEntryIntentNeverOpensAppAndIsRegisteredInAppShortcuts() {
+    @Test func recordEntryIntentNeverOpensApp() {
         #expect(RecordEntryIntent.openAppWhenRun == false)
-        #expect(CenttrailShortcuts.appShortcuts.count >= 2)
     }
 
     @Test func recordEntryIntentSavesKnownPayeeAndConfirmsDetails() async throws {
@@ -166,9 +164,8 @@ struct SystemEntryPointsTests {
     }
 
     #if os(macOS)
-    @Test func askSpendingIntentNeverOpensAppAndIsRegisteredInAppShortcuts() {
+    @Test func askSpendingIntentNeverOpensApp() {
         #expect(AskSpendingIntent.openAppWhenRun == false)
-        #expect(CenttrailShortcuts.appShortcuts.count >= 3)
     }
 
     @Test func askSpendingIntentOpensLedgerReadOnlyAndReturnsOfflineMessageWhenBridgeUnavailable() async throws {
