@@ -288,6 +288,141 @@ struct SpendingDecisionTests {
         #expect(SpendingAnswerFormatter.formatPeriod(SpendingPeriod(start: "2026-11-15", end: "2026-11-15")) == "on 15 November 2026")
     }
 
+    @Test func formatterFormatsCompactCardDateLabels() {
+        #expect(SpendingAnswerFormatter.formatCompactPeriod(SpendingPeriod(start: "2026-11-01", end: "2026-11-30")) == "November 2026")
+        #expect(SpendingAnswerFormatter.formatCompactPeriod(SpendingPeriod(start: "2026-02-01", end: "2026-02-28")) == "February 2026")
+        #expect(SpendingAnswerFormatter.formatCompactPeriod(SpendingPeriod(start: "2024-02-01", end: "2024-02-29")) == "February 2024")
+        #expect(SpendingAnswerFormatter.formatCompactPeriod(SpendingPeriod(start: "2026-01-01", end: "2026-12-31")) == "2026")
+        #expect(SpendingAnswerFormatter.formatCompactPeriod(SpendingPeriod(start: "2026-11-01", end: "2026-11-15")) == "1 to 15 Nov 2026")
+        #expect(SpendingAnswerFormatter.formatCompactPeriod(SpendingPeriod(start: "2026-01-01", end: "2026-12-22")) == "1 Jan to 22 Dec 2026")
+        #expect(SpendingAnswerFormatter.formatCompactPeriod(SpendingPeriod(start: "2025-12-20", end: "2026-01-10")) == "20 Dec 2025 to 10 Jan 2026")
+        #expect(SpendingAnswerFormatter.formatCompactPeriod(SpendingPeriod(start: "2026-11-15", end: "2026-11-15")) == "15 Nov 2026")
+    }
+
+    @Test func formatterBuildsShortScopeHeadersForStructuredCards() throws {
+        let nov = SpendingPeriod(start: "2026-11-01", end: "2026-11-30")
+        let ytd = SpendingPeriod(start: "2026-01-01", end: "2026-12-22")
+
+        let categoryTotal = try SpendingQuerySpec(
+            measure: .total,
+            currency: .both,
+            period: nov,
+            filters: SpendingQueryFilters(category: ["Software"])
+        )
+        #expect(SpendingAnswerFormatter.formatScopeHeader(categoryTotal) == "Software, November 2026")
+
+        let allSpending = try SpendingQuerySpec(
+            measure: .total,
+            currency: .both,
+            period: ytd
+        )
+        #expect(SpendingAnswerFormatter.formatScopeHeader(allSpending) == "Spending, 1 Jan to 22 Dec 2026")
+
+        let grouped = try SpendingQuerySpec(
+            measure: .total,
+            currency: .both,
+            groupBy: .category,
+            period: nov
+        )
+        #expect(SpendingAnswerFormatter.formatScopeHeader(grouped) == "By category, November 2026")
+
+        let filteredGrouped = try SpendingQuerySpec(
+            measure: .total,
+            currency: .both,
+            groupBy: .payee,
+            period: nov,
+            filters: SpendingQueryFilters(category: ["Supermarket"])
+        )
+        #expect(SpendingAnswerFormatter.formatScopeHeader(filteredGrouped) == "Supermarket, by payee, November 2026")
+
+        let budgets = try SpendingQuerySpec(
+            measure: .budgetLeft,
+            currency: .both,
+            period: nov
+        )
+        #expect(SpendingAnswerFormatter.formatScopeHeader(budgets) == "Budgets, November 2026")
+
+        let categoryBudget = try SpendingQuerySpec(
+            measure: .budgetLeft,
+            currency: .eur,
+            period: nov,
+            filters: SpendingQueryFilters(category: ["Supermarket"])
+        )
+        #expect(SpendingAnswerFormatter.formatScopeHeader(categoryBudget) == "Supermarket budget, November 2026")
+
+        let allTimePayee = try SpendingQuerySpec(
+            measure: .list,
+            currency: .both,
+            period: nil,
+            filters: SpendingQueryFilters(payee: ["Lidl"])
+        )
+        #expect(SpendingAnswerFormatter.formatScopeHeader(allTimePayee) == "Lidl, all time")
+    }
+
+    @Test func breakdownSharesAreComputedPerCurrencyAndNeverCombineEURAndINR() {
+        let rows: [[String: AnalysisValue]] = [
+            ["group_key": .text("Supermarket"), "currency": .text("EUR"), "total_cents": .integer(30_000), "entry_count": .integer(6)],
+            ["group_key": .text("Restaurant"), "currency": .text("EUR"), "total_cents": .integer(10_000), "entry_count": .integer(2)],
+            ["group_key": .text("Supermarket"), "currency": .text("INR"), "total_cents": .integer(80_000), "entry_count": .integer(1)],
+            ["group_key": .text("Travel"), "currency": .text("INR"), "total_cents": .integer(20_000), "entry_count": .integer(3)],
+        ]
+
+        let totalShares = SpendingCardMetrics.breakdownShares(measure: .total, rows: rows)
+        #expect(totalShares.count == 4)
+        #expect(totalShares[0] == 0.75)
+        #expect(totalShares[1] == 0.25)
+        #expect(totalShares[2] == 0.80)
+        #expect(totalShares[3] == 0.20)
+
+        let countShares = SpendingCardMetrics.breakdownShares(measure: .count, rows: rows)
+        #expect(countShares == [0.75, 0.25, 0.25, 0.75])
+
+        let avgShares = SpendingCardMetrics.breakdownShares(measure: .average, rows: rows)
+        #expect(avgShares == [nil, nil, nil, nil])
+
+        #expect(SpendingCardMetrics.formatSharePercent(0.75) == "75%")
+        #expect(SpendingCardMetrics.formatSharePercent(0.004) == "<1%")
+        #expect(SpendingCardMetrics.formatSharePercent(0.0) == "0%")
+        #expect(SpendingCardMetrics.formatSharePercent(1.0) == "100%")
+    }
+
+    @Test func totalStatsComputeAveragePerEntryAndMultiMonthAverage() {
+        // Single entry: no secondary stats
+        #expect(SpendingCardMetrics.totalStats(
+            totalCents: 4250,
+            entryCount: 1,
+            period: SpendingPeriod(start: "2026-11-01", end: "2026-11-30")
+        ) == nil)
+
+        // Multiple entries within a single month: average per entry only
+        let singleMonth = SpendingCardMetrics.totalStats(
+            totalCents: 10_000,
+            entryCount: 4,
+            period: SpendingPeriod(start: "2026-11-01", end: "2026-11-30")
+        )
+        #expect(singleMonth == SpendingTotalStats(averagePerEntryCents: 2500, monthlyAverageCents: nil, monthCount: nil))
+
+        // Short 7-day window crossing a month boundary: average per entry only, no misleading monthly average
+        let shortCrossMonth = SpendingCardMetrics.totalStats(
+            totalCents: 7000,
+            entryCount: 2,
+            period: SpendingPeriod(start: "2026-10-29", end: "2026-11-04")
+        )
+        #expect(shortCrossMonth == SpendingTotalStats(averagePerEntryCents: 3500, monthlyAverageCents: nil, monthCount: nil))
+
+        // Multi-month period (Jan 1 to Dec 22 = 12 months): both average per entry and monthly average
+        let yearToDate = SpendingCardMetrics.totalStats(
+            totalCents: 120_000,
+            entryCount: 10,
+            period: SpendingPeriod(start: "2026-01-01", end: "2026-12-22")
+        )
+        #expect(yearToDate == SpendingTotalStats(averagePerEntryCents: 12_000, monthlyAverageCents: 10_000, monthCount: 12))
+
+        // All time (nil period): average per entry only
+        let allTime = SpendingCardMetrics.totalStats(totalCents: 9000, entryCount: 3, period: nil)
+        #expect(allTime == SpendingTotalStats(averagePerEntryCents: 3000, monthlyAverageCents: nil, monthCount: nil))
+    }
+
     @Test func budgetLeftExecutesAgainstBudgetsViewAndValidatesScope() throws {
         try withTempLedger { ledger in
             let supermarket = try #require(try ledger.categories().first { $0.name == "Supermarket" })
@@ -337,6 +472,149 @@ struct SpendingDecisionTests {
             #expect(throws: SpendingSpecError.self) {
                 _ = try SpendingLedgerQuery.execute(spec: badPeriodSpec, on: ledger, currentMonth: currentMonth)
             }
+        }
+    }
+
+    @Test func onDemandEntryQueryPaginatesAndScopesSummaryBreakdownAndBudgetRows() throws {
+        try withTempLedger { ledger in
+            let accounts = try ledger.accounts()
+            let n26 = try #require(accounts.first { $0.name == "N26" })
+            let cash = try #require(accounts.first { $0.name == "Cash" })
+            let india = try #require(accounts.first { $0.name == "India" })
+            try ledger.setAccountCurrency(id: india.id, to: .inr)
+
+            let categories = try ledger.categories()
+            let supermarket = try #require(categories.first { $0.name == "Supermarket" })
+            let restaurant = try #require(categories.first { $0.name == "Restaurant" })
+
+            // Record 13 EUR supermarket entries across Nov 1..13, plus 1 INR entry
+            for day in 1...13 {
+                let date = try #require(ReportingDate(iso8601: String(format: "2026-11-%02d", day)))
+                _ = try ledger.record(EntryDraft(
+                    amount: Cents(day * 100),
+                    kind: .expense,
+                    payee: "Lidl",
+                    reportingDate: date,
+                    categoryID: supermarket.id,
+                    accountID: n26.id
+                ))
+            }
+            let nov10 = try #require(ReportingDate(iso8601: "2026-11-10"))
+            _ = try ledger.record(EntryDraft(
+                amount: Cents(50_000),
+                kind: .expense,
+                payee: "BigBasket",
+                reportingDate: nov10,
+                categoryID: supermarket.id,
+                accountID: india.id
+            ))
+            // Record an entry in Cash / Restaurant, plus a December entry
+            let nov12 = try #require(ReportingDate(iso8601: "2026-11-12"))
+            _ = try ledger.record(EntryDraft(
+                amount: Cents(1800),
+                kind: .expense,
+                payee: "Bakery",
+                reportingDate: nov12,
+                categoryID: restaurant.id,
+                accountID: cash.id
+            ))
+            let dec03 = try #require(ReportingDate(iso8601: "2026-12-03"))
+            _ = try ledger.record(EntryDraft(
+                amount: Cents(2500),
+                kind: .expense,
+                payee: "Cafe",
+                reportingDate: dec03,
+                categoryID: restaurant.id,
+                accountID: n26.id
+            ))
+
+            // 1. Summary pagination (EUR Supermarket in Nov 2026 -> 13 rows, 10 then 3)
+            let summarySpec = try SpendingQuerySpec(
+                measure: .total,
+                currency: .both,
+                period: SpendingPeriod(start: "2026-11-01", end: "2026-11-30"),
+                filters: SpendingQueryFilters(category: ["Supermarket"])
+            )
+            let summaryScope = SpendingEntryScope.forSummary(spec: summarySpec, rowCurrency: "EUR")
+            let page1 = try SpendingLedgerQuery.fetchEntries(scope: summaryScope, on: ledger, limit: 10, offset: 0)
+            #expect(page1.entries.count == 10)
+            #expect(page1.hasMore == true)
+            #expect(page1.nextOffset == 10)
+            #expect(page1.entries.first?.reportingDate == "2026-11-13")
+            #expect(page1.entries.allSatisfy { $0.currency == "EUR" && $0.category == "Supermarket" })
+
+            let page2 = try SpendingLedgerQuery.fetchEntries(scope: summaryScope, on: ledger, limit: 10, offset: page1.nextOffset)
+            #expect(page2.entries.count == 3)
+            #expect(page2.hasMore == false)
+            #expect(page2.nextOffset == 13)
+            #expect(page2.entries.last?.reportingDate == "2026-11-01")
+
+            let combinedIDs = Set((page1.entries + page2.entries).map(\.id))
+            #expect(combinedIDs.count == 13)
+
+            // 2. Breakdown by payee (plus "Unknown" NULL-payee scope flag)
+            let payeeGroupSpec = try SpendingQuerySpec(
+                measure: .total,
+                currency: .eur,
+                groupBy: .payee,
+                period: SpendingPeriod(start: "2026-11-01", end: "2026-11-30")
+            )
+            let bakeryScope = SpendingEntryScope.forBreakdown(spec: payeeGroupSpec, groupKey: "Bakery", rowCurrency: "EUR")
+            let bakeryPage = try SpendingLedgerQuery.fetchEntries(scope: bakeryScope, on: ledger)
+            #expect(bakeryPage.entries.count == 1)
+            #expect(bakeryPage.entries[0].payee == "Bakery")
+            #expect(bakeryPage.entries[0].amountCents == 1800)
+
+            let unknownScope = SpendingEntryScope.forBreakdown(spec: payeeGroupSpec, groupKey: "Unknown", rowCurrency: "EUR")
+            #expect(unknownScope.includeUnknownPayee == true)
+            #expect(unknownScope.filters.payee.isEmpty)
+
+            // 3. Breakdown by account
+            let accountGroupSpec = try SpendingQuerySpec(
+                measure: .total,
+                currency: .eur,
+                groupBy: .account,
+                period: SpendingPeriod(start: "2026-11-01", end: "2026-11-30")
+            )
+            let cashScope = SpendingEntryScope.forBreakdown(spec: accountGroupSpec, groupKey: "Cash", rowCurrency: "EUR")
+            let cashPage = try SpendingLedgerQuery.fetchEntries(scope: cashScope, on: ledger)
+            #expect(cashPage.entries.count == 1)
+            #expect(cashPage.entries[0].account == "Cash")
+
+            // 4. Breakdown by month intersects with the original spec period (Nov 10..Dec 20 -> Nov row is Nov 10..30)
+            let monthGroupSpec = try SpendingQuerySpec(
+                measure: .total,
+                currency: .eur,
+                groupBy: .month,
+                period: SpendingPeriod(start: "2026-11-10", end: "2026-12-20"),
+                filters: SpendingQueryFilters(category: ["Supermarket"])
+            )
+            let novScope = SpendingEntryScope.forBreakdown(spec: monthGroupSpec, groupKey: "2026-11", rowCurrency: "EUR")
+            let novPage = try SpendingLedgerQuery.fetchEntries(scope: novScope, on: ledger)
+            #expect(novPage.entries.count == 4) // Nov 10, 11, 12, 13
+            #expect(novPage.entries.allSatisfy { $0.reportingDate >= "2026-11-10" && $0.reportingDate <= "2026-11-30" })
+
+            // 5. Budget row includes entry_count and scopes entries to category + currency + period
+            try ledger.setBudget(categoryID: supermarket.id, amount: Cents(50_000), currency: .eur)
+            let budgetSpec = try SpendingQuerySpec(
+                measure: .budgetLeft,
+                currency: .eur,
+                period: SpendingPeriod(start: "2026-11-01", end: "2026-11-05"),
+                filters: SpendingQueryFilters(category: ["Supermarket"])
+            )
+            let budgetResult = try SpendingLedgerQuery.execute(spec: budgetSpec, on: ledger, currentMonth: "2026-11")
+            #expect(budgetResult.rows.count == 1)
+            #expect(budgetResult.rows[0]["entry_count"] == .integer(5))
+
+            let budgetScope = SpendingEntryScope.forBudget(
+                spec: budgetSpec,
+                category: "Supermarket",
+                currency: "EUR",
+                currentMonth: "2026-11"
+            )
+            let budgetEntries = try SpendingLedgerQuery.fetchEntries(scope: budgetScope, on: ledger)
+            #expect(budgetEntries.entries.count == 5)
+            #expect(budgetEntries.entries.allSatisfy { $0.reportingDate >= "2026-11-01" && $0.reportingDate <= "2026-11-05" })
         }
     }
 
@@ -984,6 +1262,41 @@ struct SpendingDecisionTests {
         clock.current = dec01
         await viewModel.submit("How much did I spend this month?")
         #expect(viewModel.messages.last?.text == "You spent €15.00 on 1 December 2026.")
+    }
+
+    @MainActor
+    @Test func askViewModelLoadsEntriesOnDemandWithoutAddingChatMessages() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let ledger = try Ledger.open(at: directory.appendingPathComponent("ledger.sqlite"))
+        let n26 = try #require(try ledger.accounts().first { $0.name == "N26" })
+        let supermarket = try #require(try ledger.categories().first { $0.name == "Supermarket" })
+        let today = try #require(ReportingDate(iso8601: "2026-11-15"))
+
+        let nov05 = try #require(ReportingDate(iso8601: "2026-11-05"))
+        _ = try ledger.record(EntryDraft(
+            amount: Cents(1250),
+            kind: .expense,
+            payee: "Lidl",
+            reportingDate: nov05,
+            categoryID: supermarket.id,
+            accountID: n26.id
+        ))
+
+        let viewModel = AskViewModel(ledger: ledger, today: today)
+        let spec = try SpendingQuerySpec(
+            measure: .total,
+            currency: .eur,
+            period: SpendingPeriod(start: "2026-11-01", end: "2026-11-15"),
+            filters: SpendingQueryFilters(category: ["Supermarket"])
+        )
+        let scope = SpendingEntryScope.forSummary(spec: spec, rowCurrency: "EUR")
+        let page = try viewModel.loadEntries(for: scope)
+        #expect(page.entries.count == 1)
+        #expect(page.entries[0].payee == "Lidl")
+        #expect(page.entries[0].amountCents == 1250)
+        #expect(viewModel.messages.isEmpty)
     }
 
     // MARK: - BridgeStatusMonitor

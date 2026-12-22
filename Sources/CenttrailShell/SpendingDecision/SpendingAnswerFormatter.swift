@@ -36,7 +36,13 @@ public enum SpendingAnswerFormatter {
         "July", "August", "September", "October", "November", "December",
     ]
 
-    private static func lastDayOfMonth(year: Int, month: Int) -> Int {
+    private static let shortMonthNames = [
+        "",
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]
+
+    static func lastDayOfMonth(year: Int, month: Int) -> Int {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
         guard let date = calendar.date(from: DateComponents(year: year, month: month, day: 1)),
@@ -44,6 +50,70 @@ public enum SpendingAnswerFormatter {
             return 28
         }
         return range.count
+    }
+
+    public static func formatCompactPeriod(_ period: SpendingPeriod) -> String {
+        guard let start = ReportingDate(iso8601: period.start),
+              let end = ReportingDate(iso8601: period.end),
+              fullMonthNames.indices.contains(start.month),
+              fullMonthNames.indices.contains(end.month) else {
+            return "\(period.start) to \(period.end)"
+        }
+        let startShort = shortMonthNames[start.month]
+        let endShort = shortMonthNames[end.month]
+        if start == end {
+            return "\(start.day) \(startShort) \(start.year)"
+        }
+        if start.year == end.year && start.month == 1 && start.day == 1 && end.month == 12 && end.day == 31 {
+            return "\(start.year)"
+        }
+        if start.year == end.year && start.month == end.month {
+            if start.day == 1 && end.day == lastDayOfMonth(year: start.year, month: start.month) {
+                return "\(fullMonthNames[start.month]) \(start.year)"
+            }
+            return "\(start.day) to \(end.day) \(startShort) \(start.year)"
+        }
+        if start.year == end.year {
+            return "\(start.day) \(startShort) to \(end.day) \(endShort) \(start.year)"
+        }
+        return "\(start.day) \(startShort) \(start.year) to \(end.day) \(endShort) \(end.year)"
+    }
+
+    public static func formatScopeHeader(_ spec: SpendingQuerySpec) -> String {
+        var parts: [String] = []
+        let filterParts = spec.filters.category + spec.filters.payee + spec.filters.account
+
+        if spec.measure == .budgetLeft {
+            if filterParts.isEmpty {
+                parts.append("Budgets")
+            } else {
+                parts.append("\(filterParts.joined(separator: ", ")) budget")
+            }
+        } else if let groupBy = spec.groupBy {
+            if filterParts.isEmpty {
+                parts.append("By \(groupBy.rawValue)")
+            } else {
+                parts.append(contentsOf: filterParts)
+                parts.append("by \(groupBy.rawValue)")
+            }
+        } else if !filterParts.isEmpty {
+            parts.append(contentsOf: filterParts)
+        } else {
+            switch spec.measure {
+            case .total: parts.append("Spending")
+            case .average: parts.append("Average spending")
+            case .count: parts.append("Spending entries")
+            case .list: parts.append("Entries")
+            case .budgetLeft: parts.append("Budgets")
+            }
+        }
+
+        if let period = spec.period {
+            parts.append(formatCompactPeriod(period))
+        } else {
+            parts.append("all time")
+        }
+        return parts.joined(separator: ", ")
     }
 
     public static func formatPeriod(_ period: SpendingPeriod) -> String {
