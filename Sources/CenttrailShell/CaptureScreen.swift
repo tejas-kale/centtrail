@@ -373,12 +373,27 @@ public struct CaptureRoot: View {
 
 private struct AppTabShell: View {
     @ObservedObject var model: CaptureModel
+    #if os(macOS)
+    @StateObject private var askViewModel: AskViewModel
+    #endif
+
+    init(model: CaptureModel) {
+        self.model = model
+        #if os(macOS)
+        _askViewModel = StateObject(wrappedValue: AskViewModel(ledger: model.ledger, today: model.today))
+        #endif
+    }
 
     var body: some View {
         TabView {
             Tab("Home", systemImage: "house") {
                 HomeScreen(model: model)
             }
+            #if os(macOS)
+            Tab("Ask", systemImage: "bubble.left.and.text.bubble.right") {
+                AskScreen(viewModel: askViewModel, today: model.today)
+            }
+            #endif
             Tab("Settings", systemImage: "gearshape") {
                 SettingsScreen(model: model)
             }

@@ -165,11 +165,6 @@ struct SystemEntryPointsTests {
     }
 
     #if os(macOS)
-    @Test func askSpendingIntentNeverOpensApp() {
-        #expect(AskSpendingIntent.openAppWhenRun == false)
-        #expect(AskSpendingIntent().question == nil)
-    }
-
     @Test func appShortcutsProvidersLiveInHostAppTargetsOnly() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -189,77 +184,16 @@ struct SystemEntryPointsTests {
         )
 
         #expect(!packageSource.contains(": AppShortcutsProvider"))
+        #expect(!packageSource.contains("AskSpendingIntent"))
         #expect(macSource.contains(": AppShortcutsProvider"))
         #expect(macSource.contains("AddExpenseIntent()"))
         #expect(macSource.contains("RecordEntryIntent()"))
-        #expect(macSource.contains("AskSpendingIntent()"))
+        #expect(!macSource.contains("AskSpendingIntent"))
         #expect(macSource.contains("CenttrailShortcuts.updateAppShortcutParameters()"))
         #expect(iosSource.contains(": AppShortcutsProvider"))
         #expect(iosSource.contains("AddExpenseIntent()"))
         #expect(iosSource.contains("RecordEntryIntent()"))
         #expect(iosSource.contains("CenttrailShortcuts.updateAppShortcutParameters()"))
-    }
-
-    @Test func askSpendingIntentOpensLedgerReadOnlyAndReturnsOfflineMessageWhenBridgeUnavailable() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appendingPathComponent("ledger.sqlite")
-        let missingFile = directory.appendingPathComponent("missing.sqlite")
-
-        // Opening a missing ledger read-only must fail without creating the file.
-        let offlineClient = DecisionBridgeClient(transport: { _, _, _, _, _ in
-            throw DecisionBridgeError.unavailable("connection refused")
-        })
-        await #expect(throws: (any Error).self) {
-            _ = try await AskSpendingIntent.answer(
-                "How much did I spend this month?",
-                ledgerURL: missingFile,
-                client: offlineClient
-            )
-        }
-        #expect(!FileManager.default.fileExists(atPath: missingFile.path))
-
-        _ = try Ledger.open(at: file)
-        let today = try #require(ReportingDate(iso8601: "2026-11-15"))
-        let reply = try await AskSpendingIntent.answer(
-            "How much did I spend this month?",
-            ledgerURL: file,
-            today: today,
-            client: offlineClient
-        )
-        #expect(reply == "Decision bridge is not running on this Mac.")
-    }
-
-    @Test func askSpendingIntentSpeaksFollowUpAndUnanswerableSentences() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appendingPathComponent("ledger.sqlite")
-        _ = try Ledger.open(at: file)
-        let today = try #require(ReportingDate(iso8601: "2026-11-15"))
-
-        let unanswerableClient = DecisionBridgeClient(transport: { _, _, _, _, _ in
-            let data = try JSONSerialization.data(withJSONObject: [
-                "model": "test",
-                "answers": [
-                    "answerable": ["type": "noul", "value": false, "probabilities": ["yes": 0.05, "no": 0.95]],
-                    "measure": ["type": "choice", "value": "total", "probabilities": ["total": 0.9, "count": 0.1]],
-                    "group_by": ["type": "choice", "value": "none", "probabilities": ["none": 0.9, "category": 0.1]],
-                    "period_type": ["type": "choice", "value": "this_month", "probabilities": ["this_month": 0.9, "last_month": 0.1]],
-                    "currency": ["type": "choice", "value": "both", "probabilities": ["both": 0.9, "EUR": 0.1]],
-                    "category": ["type": "choice", "value": "none", "probabilities": ["none": 0.9, "Supermarket": 0.1]],
-                ],
-            ])
-            return BridgeHTTPResponse(statusCode: 200, body: data)
-        })
-        let reply = try await AskSpendingIntent.answer(
-            "What is the weather tomorrow?",
-            ledgerURL: file,
-            today: today,
-            client: unanswerableClient
-        )
-        #expect(reply == "I can only answer questions about your Centtrail spending and monthly budgets.")
     }
     #endif
 }

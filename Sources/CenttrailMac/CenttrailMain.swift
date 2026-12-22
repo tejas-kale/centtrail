@@ -49,15 +49,5 @@ struct CenttrailShortcuts: AppShortcutsProvider {
             shortTitle: "Record entry",
             systemImageName: "mic.fill"
         )
-        AppShortcut(
-            intent: AskSpendingIntent(),
-            phrases: [
-                "Check spending in \(.applicationName)",
-                "Check my spending in \(.applicationName)",
-                "Ask \(.applicationName) about spending",
-            ],
-            shortTitle: "Ask spending",
-            systemImageName: "questionmark.bubble"
-        )
     }
 }
