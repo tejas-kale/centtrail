@@ -39,6 +39,37 @@ public enum SpendingLedgerQuery {
         return "\(column) IN (\(placeholders))"
     }
 
+    private static func appendBasePredicates(
+        currency: SpendingCurrencyFilter,
+        period: SpendingPeriod?,
+        filters: SpendingQueryFilters,
+        includeUnknownPayee: Bool = false,
+        whereClauses: inout [String],
+        arguments: inout [AnalysisValue]
+    ) {
+        if currency != .both {
+            whereClauses.append("currency = ?")
+            arguments.append(.text(currency.rawValue))
+        }
+        if let period {
+            whereClauses.append("reporting_date >= ? AND reporting_date <= ?")
+            arguments.append(.text(period.start))
+            arguments.append(.text(period.end))
+        }
+        if !filters.category.isEmpty {
+            whereClauses.append(inClause(column: "category", values: filters.category, arguments: &arguments))
+        }
+        if !filters.payee.isEmpty {
+            whereClauses.append(inClause(column: "payee", values: filters.payee, arguments: &arguments))
+        }
+        if includeUnknownPayee {
+            whereClauses.append("(payee IS NULL OR payee = 'Unknown')")
+        }
+        if !filters.account.isEmpty {
+            whereClauses.append(inClause(column: "account", values: filters.account, arguments: &arguments))
+        }
+    }
+
     public static func buildSQL(
         spec: SpendingQuerySpec,
         currentMonth: String
@@ -72,7 +103,8 @@ public enum SpendingLedgerQuery {
                 budget.currency AS currency, \
                 budget.amount_cents AS budget_cents, \
                 COALESCE(SUM(spending.amount_cents), 0) AS spent_cents, \
-                (budget.amount_cents - COALESCE(SUM(spending.amount_cents), 0)) AS remaining_cents \
+                (budget.amount_cents - COALESCE(SUM(spending.amount_cents), 0)) AS remaining_cents, \
+                COUNT(spending.id) AS entry_count \
                 FROM budget \
                 JOIN effective_category AS category ON category.id = budget.category_id \
                 LEFT JOIN spending ON spending.category_id = budget.category_id \
@@ -88,24 +120,13 @@ public enum SpendingLedgerQuery {
             return (sql, arguments)
         }
 
-        if spec.currency != .both {
-            whereClauses.append("currency = ?")
-            arguments.append(.text(spec.currency.rawValue))
-        }
-        if let period = spec.period {
-            whereClauses.append("reporting_date >= ? AND reporting_date <= ?")
-            arguments.append(.text(period.start))
-            arguments.append(.text(period.end))
-        }
-        if !spec.filters.category.isEmpty {
-            whereClauses.append(inClause(column: "category", values: spec.filters.category, arguments: &arguments))
-        }
-        if !spec.filters.payee.isEmpty {
-            whereClauses.append(inClause(column: "payee", values: spec.filters.payee, arguments: &arguments))
-        }
-        if !spec.filters.account.isEmpty {
-            whereClauses.append(inClause(column: "account", values: spec.filters.account, arguments: &arguments))
-        }
+        appendBasePredicates(
+            currency: spec.currency,
+            period: spec.period,
+            filters: spec.filters,
+            whereClauses: &whereClauses,
+            arguments: &arguments
+        )
 
         let whereSQL = whereClauses.isEmpty ? "" : " WHERE \(whereClauses.joined(separator: " AND "))"
         let direction = (spec.sort?.direction == .asc) ? "ASC" : "DESC"
@@ -122,16 +143,20 @@ public enum SpendingLedgerQuery {
         }
 
         let metricSQL: String
+        let shareDenominatorSQL: String?
         let orderCol: String
         switch spec.measure {
         case .total:
             metricSQL = "COALESCE(SUM(amount_cents), 0) AS total_cents, COUNT(*) AS entry_count"
+            shareDenominatorSQL = "SUM(COALESCE(SUM(amount_cents), 0)) OVER (PARTITION BY currency) AS share_denominator"
             orderCol = "total_cents"
         case .count:
             metricSQL = "COUNT(*) AS entry_count"
+            shareDenominatorSQL = "SUM(COUNT(*)) OVER (PARTITION BY currency) AS share_denominator"
             orderCol = "entry_count"
         case .average:
             metricSQL = "CAST(ROUND(AVG(amount_cents)) AS INTEGER) AS avg_cents, COUNT(*) AS entry_count"
+            shareDenominatorSQL = nil
             orderCol = "avg_cents"
         case .list, .budgetLeft:
             throw SpendingSpecError.unsupportedMeasure(spec.measure.rawValue)
@@ -158,7 +183,8 @@ public enum SpendingLedgerQuery {
             orderSQL = "\(orderCol) \(direction), group_key ASC, currency ASC"
         }
 
-        var sql = "SELECT \(groupExpr) AS group_key, currency, \(metricSQL) FROM spending\(whereSQL) GROUP BY group_key, currency ORDER BY \(orderSQL)"
+        let groupMetricSQL = shareDenominatorSQL.map { "\(metricSQL), \($0)" } ?? metricSQL
+        var sql = "SELECT \(groupExpr) AS group_key, currency, \(groupMetricSQL) FROM spending\(whereSQL) GROUP BY group_key, currency ORDER BY \(orderSQL)"
         if let limit = spec.limit {
             sql += " LIMIT ?"
             arguments.append(.integer(Int64(limit)))
@@ -288,6 +314,203 @@ public enum SpendingLedgerQuery {
             return PayeeShortlistInfo(name: name, aliases: aliasesByID[id] ?? [])
         }
         return SpendingLedgerMetadata(categories: categories, payees: payees, accounts: accounts)
+    }
+
+    public static func fetchEntries(
+        scope: SpendingEntryScope,
+        on ledger: Ledger,
+        limit: Int = SpendingEntryPage.defaultPageSize,
+        offset: Int = 0
+    ) throws -> SpendingEntryPage {
+        let clampedLimit = min(max(limit, 1), maxRowLimit - 1)
+        let clampedOffset = max(offset, 0)
+
+        var arguments: [AnalysisValue] = []
+        var whereClauses: [String] = []
+        appendBasePredicates(
+            currency: scope.currency,
+            period: scope.period,
+            filters: scope.filters,
+            includeUnknownPayee: scope.includeUnknownPayee,
+            whereClauses: &whereClauses,
+            arguments: &arguments
+        )
+
+        let whereSQL = whereClauses.isEmpty ? "" : " WHERE \(whereClauses.joined(separator: " AND "))"
+        let sql = """
+            SELECT id, reporting_date, COALESCE(payee, 'Unknown') AS payee, category, account, currency, amount_cents \
+            FROM spending\(whereSQL) \
+            ORDER BY reporting_date DESC, amount_cents DESC, id ASC \
+            LIMIT ? OFFSET ?
+            """
+        let fetchLimit = clampedLimit + 1
+        arguments.append(.integer(Int64(fetchLimit)))
+        arguments.append(.integer(Int64(clampedOffset)))
+
+        let raw = try ledger.query(sql: sql, arguments: arguments, limit: fetchLimit)
+        let mapped: [SpendingEntryRow] = raw.rows.map { values in
+            let row = Dictionary(uniqueKeysWithValues: zip(raw.columns, values))
+            return SpendingEntryRow(
+                id: SpendingAnswerFormatter.textValue(row["id"]),
+                reportingDate: SpendingAnswerFormatter.textValue(row["reporting_date"]),
+                payee: SpendingAnswerFormatter.textValue(row["payee"]),
+                category: SpendingAnswerFormatter.textValue(row["category"]),
+                account: SpendingAnswerFormatter.textValue(row["account"]),
+                currency: SpendingAnswerFormatter.textValue(row["currency"]),
+                amountCents: SpendingAnswerFormatter.intValue(row["amount_cents"])
+            )
+        }
+
+        let hasMore = mapped.count > clampedLimit
+        let pageEntries = hasMore ? Array(mapped.prefix(clampedLimit)) : mapped
+        return SpendingEntryPage(
+            entries: pageEntries,
+            hasMore: hasMore,
+            nextOffset: clampedOffset + pageEntries.count
+        )
+    }
+}
+
+public struct SpendingEntryRow: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let reportingDate: String
+    public let payee: String
+    public let category: String
+    public let account: String
+    public let currency: String
+    public let amountCents: Int64
+
+    public init(
+        id: String,
+        reportingDate: String,
+        payee: String,
+        category: String,
+        account: String,
+        currency: String,
+        amountCents: Int64
+    ) {
+        self.id = id
+        self.reportingDate = reportingDate
+        self.payee = payee
+        self.category = category
+        self.account = account
+        self.currency = currency
+        self.amountCents = amountCents
+    }
+}
+
+public struct SpendingEntryPage: Equatable, Sendable {
+    public static let defaultPageSize = 10
+
+    public let entries: [SpendingEntryRow]
+    public let hasMore: Bool
+    public let nextOffset: Int
+
+    public init(entries: [SpendingEntryRow], hasMore: Bool, nextOffset: Int) {
+        self.entries = entries
+        self.hasMore = hasMore
+        self.nextOffset = nextOffset
+    }
+}
+
+public struct SpendingEntryScope: Equatable, Hashable, Sendable {
+    public let currency: SpendingCurrencyFilter
+    public let period: SpendingPeriod?
+    public let filters: SpendingQueryFilters
+    public let includeUnknownPayee: Bool
+
+    public init(
+        currency: SpendingCurrencyFilter,
+        period: SpendingPeriod?,
+        filters: SpendingQueryFilters,
+        includeUnknownPayee: Bool = false
+    ) {
+        self.currency = currency
+        self.period = period
+        self.filters = filters
+        self.includeUnknownPayee = includeUnknownPayee
+    }
+
+    public static func forSummary(spec: SpendingQuerySpec, rowCurrency: String) -> SpendingEntryScope {
+        let currency = SpendingCurrencyFilter(rawValue: rowCurrency) ?? spec.currency
+        return SpendingEntryScope(currency: currency, period: spec.period, filters: spec.filters)
+    }
+
+    public static func forBreakdown(
+        spec: SpendingQuerySpec,
+        groupKey: String,
+        rowCurrency: String
+    ) -> SpendingEntryScope {
+        let currency = SpendingCurrencyFilter(rawValue: rowCurrency) ?? spec.currency
+        var category = spec.filters.category
+        var payee = spec.filters.payee
+        var account = spec.filters.account
+        var period = spec.period
+        var includeUnknownPayee = false
+
+        switch spec.groupBy {
+        case .category:
+            category = [groupKey]
+        case .payee:
+            if groupKey == "Unknown" {
+                includeUnknownPayee = true
+            } else {
+                payee = [groupKey]
+            }
+        case .account:
+            account = [groupKey]
+        case .month:
+            if let monthPeriod = monthRange(for: groupKey) {
+                period = intersect(monthPeriod, with: spec.period)
+            }
+        case nil:
+            break
+        }
+
+        return SpendingEntryScope(
+            currency: currency,
+            period: period,
+            filters: SpendingQueryFilters(category: category, payee: payee, account: account),
+            includeUnknownPayee: includeUnknownPayee
+        )
+    }
+
+    public static func forBudget(
+        spec: SpendingQuerySpec,
+        category: String,
+        currency rawCurrency: String,
+        currentMonth: String
+    ) -> SpendingEntryScope {
+        let currency = SpendingCurrencyFilter(rawValue: rawCurrency) ?? spec.currency
+        let period = spec.period ?? monthRange(for: currentMonth)
+        return SpendingEntryScope(
+            currency: currency,
+            period: period,
+            filters: SpendingQueryFilters(category: [category])
+        )
+    }
+
+    private static func monthRange(for yearMonth: String) -> SpendingPeriod? {
+        let parts = yearMonth.split(separator: "-")
+        guard parts.count == 2,
+              let year = Int(parts[0]),
+              let month = Int(parts[1]),
+              (1...12).contains(month) else {
+            return nil
+        }
+        let lastDay = SpendingAnswerFormatter.lastDayOfMonth(year: year, month: month)
+        return SpendingPeriod(
+            start: String(format: "%04d-%02d-01", year, month),
+            end: String(format: "%04d-%02d-%02d", year, month, lastDay)
+        )
+    }
+
+    private static func intersect(_ monthPeriod: SpendingPeriod, with outer: SpendingPeriod?) -> SpendingPeriod {
+        guard let outer else { return monthPeriod }
+        return SpendingPeriod(
+            start: max(monthPeriod.start, outer.start),
+            end: min(monthPeriod.end, outer.end)
+        )
     }
 }
 #endif

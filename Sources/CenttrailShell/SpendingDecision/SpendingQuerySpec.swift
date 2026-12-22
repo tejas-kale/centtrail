@@ -32,7 +32,7 @@ public enum SpendingPeriodType: String, CaseIterable, Codable, Equatable, Sendab
     case allTime = "all_time"
 }
 
-public struct SpendingPeriod: Codable, Equatable, Sendable {
+public struct SpendingPeriod: Codable, Equatable, Hashable, Sendable {
     public let start: String
     public let end: String
 
@@ -42,7 +42,7 @@ public struct SpendingPeriod: Codable, Equatable, Sendable {
     }
 }
 
-public struct SpendingQueryFilters: Codable, Equatable, Sendable {
+public struct SpendingQueryFilters: Codable, Equatable, Hashable, Sendable {
     public let category: [String]
     public let payee: [String]
     public let account: [String]
