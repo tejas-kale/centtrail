@@ -30,6 +30,49 @@ public enum SpendingAnswerFormatter {
         }
     }
 
+    private static let fullMonthNames = [
+        "",
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    ]
+
+    private static func lastDayOfMonth(year: Int, month: Int) -> Int {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        guard let date = calendar.date(from: DateComponents(year: year, month: month, day: 1)),
+              let range = calendar.range(of: .day, in: .month, for: date) else {
+            return 28
+        }
+        return range.count
+    }
+
+    public static func formatPeriod(_ period: SpendingPeriod) -> String {
+        guard let start = ReportingDate(iso8601: period.start),
+              let end = ReportingDate(iso8601: period.end),
+              fullMonthNames.indices.contains(start.month),
+              fullMonthNames.indices.contains(end.month) else {
+            return "from \(period.start) to \(period.end)"
+        }
+        let startMonth = fullMonthNames[start.month]
+        let endMonth = fullMonthNames[end.month]
+        if start == end {
+            return "on \(start.day) \(startMonth) \(start.year)"
+        }
+        if start.year == end.year && start.month == 1 && start.day == 1 && end.month == 12 && end.day == 31 {
+            return "in \(start.year)"
+        }
+        if start.year == end.year && start.month == end.month {
+            if start.day == 1 && end.day == lastDayOfMonth(year: start.year, month: start.month) {
+                return "in \(startMonth) \(start.year)"
+            }
+            return "from \(start.day) to \(end.day) \(startMonth) \(start.year)"
+        }
+        if start.year == end.year {
+            return "from \(start.day) \(startMonth) to \(end.day) \(endMonth) \(start.year)"
+        }
+        return "from \(start.day) \(startMonth) \(start.year) to \(end.day) \(endMonth) \(end.year)"
+    }
+
     private static func describeScope(_ spec: SpendingQuerySpec) -> String {
         var parts: [String] = []
         if !spec.filters.category.isEmpty {
@@ -42,14 +85,14 @@ public enum SpendingAnswerFormatter {
             parts.append("from \(spec.filters.account.joined(separator: ", "))")
         }
         if let period = spec.period {
-            parts.append("from \(period.start) to \(period.end)")
+            parts.append(formatPeriod(period))
         } else {
             parts.append("across all time")
         }
         return parts.joined(separator: " ")
     }
 
-    private static func intValue(_ value: AnalysisValue?) -> Int64 {
+    static func intValue(_ value: AnalysisValue?) -> Int64 {
         switch value {
         case .integer(let i): return i
         case .real(let d): return Int64(d.rounded())
@@ -57,12 +100,26 @@ public enum SpendingAnswerFormatter {
         }
     }
 
-    private static func textValue(_ value: AnalysisValue?) -> String {
+    static func textValue(_ value: AnalysisValue?) -> String {
         switch value {
         case .text(let s): return s
         case .integer(let i): return String(i)
         case .real(let d): return String(d)
         default: return ""
+        }
+    }
+
+    static func formatMeasureValue(measure: SpendingMeasure, row: [String: AnalysisValue]) -> String {
+        let currency = textValue(row["currency"])
+        switch measure {
+        case .total:
+            return formatMoney(cents: intValue(row["total_cents"]), currency: currency)
+        case .average:
+            return formatMoney(cents: intValue(row["avg_cents"]), currency: currency)
+        default:
+            let count = intValue(row["entry_count"])
+            let word = count == 1 ? "entry" : "entries"
+            return "\(count) \(word)"
         }
     }
 
@@ -89,9 +146,12 @@ public enum SpendingAnswerFormatter {
             for row in result.rows {
                 byCurrency[textValue(row["currency"])] = intValue(row["total_cents"])
             }
-            let amounts = SpendingLedgerQuery.supportedCurrencies.map { code in
-                formatMoney(cents: byCurrency[code] ?? 0, currency: code)
+            let totals = SpendingLedgerQuery.supportedCurrencies.map { code in
+                (currency: code, cents: byCurrency[code] ?? 0)
             }
+            let nonZero = totals.filter { $0.cents != 0 }
+            let displayed = nonZero.isEmpty ? totals : nonZero
+            let amounts = displayed.map { formatMoney(cents: $0.cents, currency: $0.currency) }
             return "You spent \(amounts.joined(separator: " and ")) \(scope)."
         }
 
