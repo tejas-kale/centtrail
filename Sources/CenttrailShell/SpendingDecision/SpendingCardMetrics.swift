@@ -44,11 +44,13 @@ public enum SpendingCardMetrics {
 
         return rows.map { row in
             let currency = SpendingAnswerFormatter.textValue(row["currency"])
-            guard let currencyTotal = totalsByCurrency[currency], currencyTotal > 0 else {
+            let preLimitDenominator = SpendingAnswerFormatter.intValue(row["share_denominator"])
+            let denominator = preLimitDenominator > 0 ? preLimitDenominator : (totalsByCurrency[currency] ?? 0)
+            guard denominator > 0 else {
                 return nil
             }
             let value = max(SpendingAnswerFormatter.intValue(row[valueKey]), 0)
-            return Double(value) / Double(currencyTotal)
+            return Double(value) / Double(denominator)
         }
     }
 
@@ -60,6 +62,27 @@ public enum SpendingCardMetrics {
             return "<1%"
         }
         return "\(min(rounded, 100))%"
+    }
+
+    /// Formats secondary stats for multi-entry totals (average per entry, plus monthly average when applicable).
+    public static func formatTotalStats(
+        totalCents: Int64,
+        entryCount: Int64,
+        currency: String,
+        period: SpendingPeriod?
+    ) -> String? {
+        guard let stats = totalStats(
+            totalCents: totalCents,
+            entryCount: entryCount,
+            period: period
+        ) else {
+            return nil
+        }
+        var parts = ["\(SpendingAnswerFormatter.formatMoney(cents: stats.averagePerEntryCents, currency: currency))/entry"]
+        if let monthly = stats.monthlyAverageCents {
+            parts.append("\(SpendingAnswerFormatter.formatMoney(cents: monthly, currency: currency))/month")
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// Secondary stats for multi-entry totals: average per entry, plus monthly average

@@ -39,6 +39,37 @@ public enum SpendingLedgerQuery {
         return "\(column) IN (\(placeholders))"
     }
 
+    private static func appendBasePredicates(
+        currency: SpendingCurrencyFilter,
+        period: SpendingPeriod?,
+        filters: SpendingQueryFilters,
+        includeUnknownPayee: Bool = false,
+        whereClauses: inout [String],
+        arguments: inout [AnalysisValue]
+    ) {
+        if currency != .both {
+            whereClauses.append("currency = ?")
+            arguments.append(.text(currency.rawValue))
+        }
+        if let period {
+            whereClauses.append("reporting_date >= ? AND reporting_date <= ?")
+            arguments.append(.text(period.start))
+            arguments.append(.text(period.end))
+        }
+        if !filters.category.isEmpty {
+            whereClauses.append(inClause(column: "category", values: filters.category, arguments: &arguments))
+        }
+        if !filters.payee.isEmpty {
+            whereClauses.append(inClause(column: "payee", values: filters.payee, arguments: &arguments))
+        }
+        if includeUnknownPayee {
+            whereClauses.append("(payee IS NULL OR payee = 'Unknown')")
+        }
+        if !filters.account.isEmpty {
+            whereClauses.append(inClause(column: "account", values: filters.account, arguments: &arguments))
+        }
+    }
+
     public static func buildSQL(
         spec: SpendingQuerySpec,
         currentMonth: String
@@ -89,24 +120,13 @@ public enum SpendingLedgerQuery {
             return (sql, arguments)
         }
 
-        if spec.currency != .both {
-            whereClauses.append("currency = ?")
-            arguments.append(.text(spec.currency.rawValue))
-        }
-        if let period = spec.period {
-            whereClauses.append("reporting_date >= ? AND reporting_date <= ?")
-            arguments.append(.text(period.start))
-            arguments.append(.text(period.end))
-        }
-        if !spec.filters.category.isEmpty {
-            whereClauses.append(inClause(column: "category", values: spec.filters.category, arguments: &arguments))
-        }
-        if !spec.filters.payee.isEmpty {
-            whereClauses.append(inClause(column: "payee", values: spec.filters.payee, arguments: &arguments))
-        }
-        if !spec.filters.account.isEmpty {
-            whereClauses.append(inClause(column: "account", values: spec.filters.account, arguments: &arguments))
-        }
+        appendBasePredicates(
+            currency: spec.currency,
+            period: spec.period,
+            filters: spec.filters,
+            whereClauses: &whereClauses,
+            arguments: &arguments
+        )
 
         let whereSQL = whereClauses.isEmpty ? "" : " WHERE \(whereClauses.joined(separator: " AND "))"
         let direction = (spec.sort?.direction == .asc) ? "ASC" : "DESC"
@@ -123,16 +143,20 @@ public enum SpendingLedgerQuery {
         }
 
         let metricSQL: String
+        let shareDenominatorSQL: String?
         let orderCol: String
         switch spec.measure {
         case .total:
             metricSQL = "COALESCE(SUM(amount_cents), 0) AS total_cents, COUNT(*) AS entry_count"
+            shareDenominatorSQL = "SUM(COALESCE(SUM(amount_cents), 0)) OVER (PARTITION BY currency) AS share_denominator"
             orderCol = "total_cents"
         case .count:
             metricSQL = "COUNT(*) AS entry_count"
+            shareDenominatorSQL = "SUM(COUNT(*)) OVER (PARTITION BY currency) AS share_denominator"
             orderCol = "entry_count"
         case .average:
             metricSQL = "CAST(ROUND(AVG(amount_cents)) AS INTEGER) AS avg_cents, COUNT(*) AS entry_count"
+            shareDenominatorSQL = nil
             orderCol = "avg_cents"
         case .list, .budgetLeft:
             throw SpendingSpecError.unsupportedMeasure(spec.measure.rawValue)
@@ -159,7 +183,8 @@ public enum SpendingLedgerQuery {
             orderSQL = "\(orderCol) \(direction), group_key ASC, currency ASC"
         }
 
-        var sql = "SELECT \(groupExpr) AS group_key, currency, \(metricSQL) FROM spending\(whereSQL) GROUP BY group_key, currency ORDER BY \(orderSQL)"
+        let groupMetricSQL = shareDenominatorSQL.map { "\(metricSQL), \($0)" } ?? metricSQL
+        var sql = "SELECT \(groupExpr) AS group_key, currency, \(groupMetricSQL) FROM spending\(whereSQL) GROUP BY group_key, currency ORDER BY \(orderSQL)"
         if let limit = spec.limit {
             sql += " LIMIT ?"
             arguments.append(.integer(Int64(limit)))
@@ -302,27 +327,14 @@ public enum SpendingLedgerQuery {
 
         var arguments: [AnalysisValue] = []
         var whereClauses: [String] = []
-
-        if scope.currency != .both {
-            whereClauses.append("currency = ?")
-            arguments.append(.text(scope.currency.rawValue))
-        }
-        if let period = scope.period {
-            whereClauses.append("reporting_date >= ? AND reporting_date <= ?")
-            arguments.append(.text(period.start))
-            arguments.append(.text(period.end))
-        }
-        if !scope.filters.category.isEmpty {
-            whereClauses.append(inClause(column: "category", values: scope.filters.category, arguments: &arguments))
-        }
-        if scope.includeUnknownPayee {
-            whereClauses.append("(payee IS NULL OR payee = 'Unknown')")
-        } else if !scope.filters.payee.isEmpty {
-            whereClauses.append(inClause(column: "payee", values: scope.filters.payee, arguments: &arguments))
-        }
-        if !scope.filters.account.isEmpty {
-            whereClauses.append(inClause(column: "account", values: scope.filters.account, arguments: &arguments))
-        }
+        appendBasePredicates(
+            currency: scope.currency,
+            period: scope.period,
+            filters: scope.filters,
+            includeUnknownPayee: scope.includeUnknownPayee,
+            whereClauses: &whereClauses,
+            arguments: &arguments
+        )
 
         let whereSQL = whereClauses.isEmpty ? "" : " WHERE \(whereClauses.joined(separator: " AND "))"
         let sql = """
@@ -441,7 +453,6 @@ public struct SpendingEntryScope: Equatable, Hashable, Sendable {
             category = [groupKey]
         case .payee:
             if groupKey == "Unknown" {
-                payee = []
                 includeUnknownPayee = true
             } else {
                 payee = [groupKey]

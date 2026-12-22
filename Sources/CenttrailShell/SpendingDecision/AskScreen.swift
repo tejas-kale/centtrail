@@ -499,6 +499,19 @@ private struct AskStructuredResultView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+
+                        if spec.measure == .total,
+                           let statsLine = SpendingCardMetrics.formatTotalStats(
+                               totalCents: intValue(row["total_cents"]),
+                               entryCount: entryCount,
+                               currency: currency,
+                               period: spec.groupBy == .month ? nil : spec.period
+                           ) {
+                            Text(statsLine)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
                     }
 
                     if let expanded = expandedRows[rowKey] {
@@ -552,6 +565,18 @@ private struct AskStructuredResultView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
+
+                        if let statsLine = SpendingCardMetrics.formatTotalStats(
+                            totalCents: spentCents,
+                            entryCount: entryCount,
+                            currency: currency,
+                            period: nil
+                        ) {
+                            Text(statsLine)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
 
                         if entryCount > 0 {
                             Spacer(minLength: 8)
@@ -611,15 +636,7 @@ private struct AskStructuredResultView: View {
         rowKey: String
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let errorMessage = state.errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(.ayuError)
-            } else if state.entries.isEmpty {
-                Text("No matching entries.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
+            if !state.entries.isEmpty {
                 ForEach(Array(state.entries.enumerated()), id: \.element.id) { index, entry in
                     if index > 0 {
                         Divider()
@@ -643,15 +660,33 @@ private struct AskStructuredResultView: View {
                         .monospacedDigit()
                     }
                 }
-                if state.hasMore {
-                    Button("Show more") {
-                        loadMore(key: rowKey, scope: scope)
+            } else if state.errorMessage == nil {
+                Text("No matching entries.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let errorMessage = state.errorMessage {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.ayuError)
+                    Button("Retry") {
+                        retryExpanded(key: rowKey, scope: scope)
                     }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.ayuTint)
                     .buttonStyle(.plain)
-                    .padding(.top, 2)
                 }
+                .padding(.top, 2)
+            } else if state.hasMore {
+                Button("Show more") {
+                    loadMore(key: rowKey, scope: scope)
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.ayuTint)
+                .buttonStyle(.plain)
+                .padding(.top, 2)
             }
         }
         .padding(.top, 6)
@@ -669,6 +704,10 @@ private struct AskStructuredResultView: View {
             expandedRows.removeValue(forKey: key)
             return
         }
+        loadInitialPage(key: key, scope: scope)
+    }
+
+    private func loadInitialPage(key: String, scope: SpendingEntryScope) {
         do {
             let page = try loadEntries(scope, 0)
             expandedRows[key] = AskExpandedEntryState(
@@ -678,6 +717,18 @@ private struct AskStructuredResultView: View {
             )
         } catch {
             expandedRows[key] = AskExpandedEntryState(errorMessage: error.localizedDescription)
+        }
+    }
+
+    private func retryExpanded(key: String, scope: SpendingEntryScope) {
+        guard let current = expandedRows[key] else {
+            loadInitialPage(key: key, scope: scope)
+            return
+        }
+        if current.entries.isEmpty {
+            loadInitialPage(key: key, scope: scope)
+        } else {
+            loadMore(key: key, scope: scope)
         }
     }
 
@@ -707,21 +758,12 @@ private struct AskStructuredResultView: View {
 
     private func summarySecondaryStats(_ row: [String: AnalysisValue]) -> String? {
         guard spec.measure == .total else { return nil }
-        let totalCents = intValue(row["total_cents"])
-        let entryCount = intValue(row["entry_count"])
-        let currency = textValue(row["currency"])
-        guard let stats = SpendingCardMetrics.totalStats(
-            totalCents: totalCents,
-            entryCount: entryCount,
+        return SpendingCardMetrics.formatTotalStats(
+            totalCents: intValue(row["total_cents"]),
+            entryCount: intValue(row["entry_count"]),
+            currency: textValue(row["currency"]),
             period: spec.period
-        ) else {
-            return nil
-        }
-        var parts = ["\(SpendingAnswerFormatter.formatMoney(cents: stats.averagePerEntryCents, currency: currency))/entry"]
-        if let monthly = stats.monthlyAverageCents {
-            parts.append("\(SpendingAnswerFormatter.formatMoney(cents: monthly, currency: currency))/month")
-        }
-        return parts.joined(separator: " · ")
+        )
     }
 
     private func entryCountLabel(_ count: Int64) -> String {

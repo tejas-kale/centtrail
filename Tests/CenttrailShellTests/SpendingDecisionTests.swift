@@ -2,6 +2,7 @@
 @testable import CenttrailShell
 import Foundation
 import Ledger
+import SQLite3
 import Testing
 
 struct SpendingDecisionTests {
@@ -357,6 +358,31 @@ struct SpendingDecisionTests {
             filters: SpendingQueryFilters(payee: ["Lidl"])
         )
         #expect(SpendingAnswerFormatter.formatScopeHeader(allTimePayee) == "Lidl, all time")
+
+        let filteredAverage = try SpendingQuerySpec(
+            measure: .average,
+            currency: .eur,
+            period: nov,
+            filters: SpendingQueryFilters(category: ["Software"])
+        )
+        #expect(SpendingAnswerFormatter.formatScopeHeader(filteredAverage) == "Software average, November 2026")
+
+        let groupedAverage = try SpendingQuerySpec(
+            measure: .average,
+            currency: .eur,
+            groupBy: .category,
+            period: nov
+        )
+        #expect(SpendingAnswerFormatter.formatScopeHeader(groupedAverage) == "Average by category, November 2026")
+
+        let filteredGroupedAverage = try SpendingQuerySpec(
+            measure: .average,
+            currency: .eur,
+            groupBy: .payee,
+            period: nov,
+            filters: SpendingQueryFilters(category: ["Software"])
+        )
+        #expect(SpendingAnswerFormatter.formatScopeHeader(filteredGroupedAverage) == "Software, average by payee, November 2026")
     }
 
     @Test func breakdownSharesAreComputedPerCurrencyAndNeverCombineEURAndINR() {
@@ -421,6 +447,15 @@ struct SpendingDecisionTests {
         // All time (nil period): average per entry only
         let allTime = SpendingCardMetrics.totalStats(totalCents: 9000, entryCount: 3, period: nil)
         #expect(allTime == SpendingTotalStats(averagePerEntryCents: 3000, monthlyAverageCents: nil, monthCount: nil))
+
+        #expect(SpendingCardMetrics.formatTotalStats(totalCents: 8000, entryCount: 8, currency: "EUR", period: nil) == "€10.00/entry")
+        #expect(SpendingCardMetrics.formatTotalStats(
+            totalCents: 120_000,
+            entryCount: 10,
+            currency: "EUR",
+            period: SpendingPeriod(start: "2026-01-01", end: "2026-12-22")
+        ) == "€120.00/entry · €100.00/month")
+        #expect(SpendingCardMetrics.formatTotalStats(totalCents: 5000, entryCount: 1, currency: "EUR", period: nil) == nil)
     }
 
     @Test func budgetLeftExecutesAgainstBudgetsViewAndValidatesScope() throws {
@@ -616,6 +651,104 @@ struct SpendingDecisionTests {
             #expect(budgetEntries.entries.count == 5)
             #expect(budgetEntries.entries.allSatisfy { $0.reportingDate >= "2026-11-01" && $0.reportingDate <= "2026-11-05" })
         }
+    }
+
+    @Test func limitedBreakdownComputesShareAgainstFullCurrencyTotal() throws {
+        try withTempLedger { ledger in
+            let n26 = try #require(try ledger.accounts().first { $0.name == "N26" })
+            let categories = try ledger.categories()
+            let supermarket = try #require(categories.first { $0.name == "Supermarket" })
+            let restaurant = try #require(categories.first { $0.name == "Restaurant" })
+            let shopping = try #require(categories.first { $0.name == "Shopping" })
+            let nov10 = try #require(ReportingDate(iso8601: "2026-11-10"))
+
+            _ = try ledger.record(EntryDraft(amount: Cents(6000), kind: .expense, payee: "Lidl", reportingDate: nov10, categoryID: supermarket.id, accountID: n26.id))
+            _ = try ledger.record(EntryDraft(amount: Cents(3000), kind: .expense, payee: "Cafe", reportingDate: nov10, categoryID: restaurant.id, accountID: n26.id))
+            _ = try ledger.record(EntryDraft(amount: Cents(1000), kind: .expense, payee: "Shop", reportingDate: nov10, categoryID: shopping.id, accountID: n26.id))
+
+            let topOneSpec = try SpendingQuerySpec(
+                measure: .total,
+                currency: .eur,
+                groupBy: .category,
+                period: SpendingPeriod(start: "2026-11-01", end: "2026-11-30"),
+                sort: SpendingSort(by: .amount, direction: .desc),
+                limit: 1
+            )
+            let result = try SpendingLedgerQuery.execute(spec: topOneSpec, on: ledger, currentMonth: "2026-11")
+            #expect(result.rows.count == 1)
+            #expect(result.rows[0]["group_key"] == .text("Supermarket"))
+
+            let shares = SpendingCardMetrics.breakdownShares(measure: .total, rows: result.rows)
+            #expect(shares == [0.60])
+        }
+    }
+
+    @Test func unknownPayeeDisclosurePreservesOriginalPayeeFilter() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let dbURL = directory.appendingPathComponent("ledger.sqlite")
+        let ledger = try Ledger.open(at: dbURL)
+
+        let n26 = try #require(try ledger.accounts().first { $0.name == "N26" })
+        let supermarket = try #require(try ledger.categories().first { $0.name == "Supermarket" })
+        let nov10 = try #require(ReportingDate(iso8601: "2026-11-10"))
+
+        _ = try ledger.record(EntryDraft(
+            amount: Cents(1500),
+            kind: .expense,
+            payee: "Unknown",
+            reportingDate: nov10,
+            categoryID: supermarket.id,
+            accountID: n26.id
+        ))
+        let nullPayeeTx = try ledger.record(EntryDraft(
+            amount: Cents(2500),
+            kind: .expense,
+            payee: "TemporaryPayee",
+            reportingDate: nov10,
+            categoryID: supermarket.id,
+            accountID: n26.id
+        ))
+
+        // Clear counterparty_id on the second entry to simulate a legacy NULL-payee row.
+        var db: OpaquePointer?
+        #expect(sqlite3_open(dbURL.path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        var stmt: OpaquePointer?
+        #expect(sqlite3_prepare_v2(db, "UPDATE entry SET counterparty_id = NULL WHERE lower(id) = lower(?)", -1, &stmt, nil) == SQLITE_OK)
+        sqlite3_bind_text(stmt, 1, nullPayeeTx.id.rawValue.uuidString, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        #expect(sqlite3_step(stmt) == SQLITE_DONE)
+        sqlite3_finalize(stmt)
+        #expect(sqlite3_changes(db) == 1)
+
+        // Filtered to literal payee "Unknown": aggregate and disclosure must both exclude the NULL-payee entry.
+        let filteredSpec = try SpendingQuerySpec(
+            measure: .total,
+            currency: .eur,
+            groupBy: .payee,
+            period: SpendingPeriod(start: "2026-11-01", end: "2026-11-30"),
+            filters: SpendingQueryFilters(payee: ["Unknown"])
+        )
+        let filteredResult = try SpendingLedgerQuery.execute(spec: filteredSpec, on: ledger, currentMonth: "2026-11")
+        #expect(filteredResult.rows.count == 1)
+        #expect(filteredResult.rows[0]["total_cents"] == .integer(1500))
+
+        let filteredScope = SpendingEntryScope.forBreakdown(spec: filteredSpec, groupKey: "Unknown", rowCurrency: "EUR")
+        let filteredEntries = try SpendingLedgerQuery.fetchEntries(scope: filteredScope, on: ledger)
+        #expect(filteredEntries.entries.count == 1)
+        #expect(filteredEntries.entries[0].amountCents == 1500)
+
+        // Unfiltered payee breakdown: "Unknown" bucket includes both the literal "Unknown" and the NULL-payee entry.
+        let unfilteredSpec = try SpendingQuerySpec(
+            measure: .total,
+            currency: .eur,
+            groupBy: .payee,
+            period: SpendingPeriod(start: "2026-11-01", end: "2026-11-30")
+        )
+        let unfilteredScope = SpendingEntryScope.forBreakdown(spec: unfilteredSpec, groupKey: "Unknown", rowCurrency: "EUR")
+        let unfilteredEntries = try SpendingLedgerQuery.fetchEntries(scope: unfilteredScope, on: ledger)
+        #expect(unfilteredEntries.entries.count == 2)
     }
 
     @Test func formatterHonoursExplicitLimitAndLabelsTruncatedLists() throws {

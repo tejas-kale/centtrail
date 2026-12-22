@@ -91,13 +91,25 @@ public enum SpendingAnswerFormatter {
             }
         } else if let groupBy = spec.groupBy {
             if filterParts.isEmpty {
-                parts.append("By \(groupBy.rawValue)")
+                if spec.measure == .average {
+                    parts.append("Average by \(groupBy.rawValue)")
+                } else {
+                    parts.append("By \(groupBy.rawValue)")
+                }
             } else {
                 parts.append(contentsOf: filterParts)
-                parts.append("by \(groupBy.rawValue)")
+                if spec.measure == .average {
+                    parts.append("average by \(groupBy.rawValue)")
+                } else {
+                    parts.append("by \(groupBy.rawValue)")
+                }
             }
         } else if !filterParts.isEmpty {
-            parts.append(contentsOf: filterParts)
+            if spec.measure == .average {
+                parts.append("\(filterParts.joined(separator: ", ")) average")
+            } else {
+                parts.append(contentsOf: filterParts)
+            }
         } else {
             switch spec.measure {
             case .total: parts.append("Spending")
