@@ -16,6 +16,7 @@ struct AskChatMessage: Identifiable, Equatable, Sendable {
     let spec: SpendingQuerySpec?
     let result: SpendingQueryResult?
     let status: PipelineStatus?
+    let referenceDate: ReportingDate?
     let isError: Bool
 
     init(
@@ -25,6 +26,7 @@ struct AskChatMessage: Identifiable, Equatable, Sendable {
         spec: SpendingQuerySpec? = nil,
         result: SpendingQueryResult? = nil,
         status: PipelineStatus? = nil,
+        referenceDate: ReportingDate? = nil,
         isError: Bool = false
     ) {
         self.id = id
@@ -33,6 +35,7 @@ struct AskChatMessage: Identifiable, Equatable, Sendable {
         self.spec = spec
         self.result = result
         self.status = status
+        self.referenceDate = referenceDate
         self.isError = isError
     }
 }
@@ -47,19 +50,27 @@ final class AskViewModel: ObservableObject {
     @Published private(set) var context = SpendingConversationContext()
 
     private let ledger: Ledger
-    private let today: ReportingDate
+    private let todayProvider: @Sendable () -> ReportingDate
     private let pipeline: SpendingDecisionPipeline
     private var activeTask: Task<Void, Never>?
     private var conversationGeneration: UInt64 = 0
 
     init(
         ledger: Ledger,
-        today: ReportingDate,
+        todayProvider: @escaping @Sendable () -> ReportingDate,
         pipeline: SpendingDecisionPipeline = SpendingDecisionPipeline(client: DecisionBridgeClient())
     ) {
         self.ledger = ledger
-        self.today = today
+        self.todayProvider = todayProvider
         self.pipeline = pipeline
+    }
+
+    convenience init(
+        ledger: Ledger,
+        today: ReportingDate,
+        pipeline: SpendingDecisionPipeline = SpendingDecisionPipeline(client: DecisionBridgeClient())
+    ) {
+        self.init(ledger: ledger, todayProvider: { today }, pipeline: pipeline)
     }
 
     deinit {
@@ -81,6 +92,7 @@ final class AskViewModel: ObservableObject {
 
         let generation = conversationGeneration
         let currentContext = context
+        let submissionToday = todayProvider()
         messages.append(AskChatMessage(role: .user, text: trimmed))
         isAsking = true
         defer {
@@ -94,12 +106,12 @@ final class AskViewModel: ObservableObject {
             let planned = try await pipeline.ask(
                 trimmed,
                 metadata: metadata,
-                today: today,
+                today: submissionToday,
                 execute: false,
                 context: currentContext
             )
             guard !Task.isCancelled, conversationGeneration == generation else { return }
-            let outcome = try SpendingDecisionPipeline.execute(planned, on: ledger, today: today)
+            let outcome = try SpendingDecisionPipeline.execute(planned, on: ledger, today: submissionToday)
             context = outcome.updatedContext
             messages.append(
                 AskChatMessage(
@@ -107,7 +119,8 @@ final class AskViewModel: ObservableObject {
                     text: outcome.spokenResponse,
                     spec: outcome.spec,
                     result: outcome.result,
-                    status: outcome.status
+                    status: outcome.status,
+                    referenceDate: submissionToday
                 )
             )
         } catch DecisionBridgeError.unavailable {
@@ -144,7 +157,7 @@ final class AskViewModel: ObservableObject {
 
 struct AskScreen: View {
     @ObservedObject var viewModel: AskViewModel
-    let today: ReportingDate
+    let fallbackToday: ReportingDate
 
     var body: some View {
         NavigationStack {
@@ -182,7 +195,7 @@ struct AskScreen: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         ForEach(viewModel.messages) { message in
-                            AskMessageRow(message: message, today: today)
+                            AskMessageRow(message: message, fallbackToday: fallbackToday)
                                 .id(message.id)
                         }
                         if viewModel.isAsking {
@@ -247,7 +260,7 @@ struct AskScreen: View {
 
 private struct AskMessageRow: View {
     let message: AskChatMessage
-    let today: ReportingDate
+    let fallbackToday: ReportingDate
 
     var body: some View {
         HStack {
@@ -273,7 +286,11 @@ private struct AskMessageRow: View {
                        let spec = message.spec,
                        let result = message.result,
                        !result.rows.isEmpty {
-                        AskStructuredResultView(spec: spec, result: result, today: today)
+                        AskStructuredResultView(
+                            spec: spec,
+                            result: result,
+                            today: message.referenceDate ?? fallbackToday
+                        )
                     }
                 }
                 .padding(12)
@@ -432,24 +449,17 @@ private struct AskStructuredResultView: View {
     }
 
     private func summaryValue(_ row: [String: AnalysisValue]) -> String {
-        let currency = textValue(row["currency"])
-        switch spec.measure {
-        case .total:
-            return SpendingAnswerFormatter.formatMoney(cents: intValue(row["total_cents"]), currency: currency)
-        case .average:
-            return SpendingAnswerFormatter.formatMoney(cents: intValue(row["avg_cents"]), currency: currency)
-        case .count:
-            let count = intValue(row["entry_count"])
-            let word = count == 1 ? "entry" : "entries"
-            return "\(count) \(word) (\(currency))"
-        default:
-            return ""
+        let formatted = SpendingAnswerFormatter.formatMeasureValue(measure: spec.measure, row: row)
+        if spec.measure == .count {
+            let currency = SpendingAnswerFormatter.textValue(row["currency"])
+            return currency.isEmpty ? formatted : "\(formatted) (\(currency))"
         }
+        return formatted
     }
 
     private func entryCountSubtitle(_ row: [String: AnalysisValue]) -> String? {
         guard spec.measure != .count else { return nil }
-        let count = intValue(row["entry_count"])
+        let count = SpendingAnswerFormatter.intValue(row["entry_count"])
         guard count > 0 else { return nil }
         let word = count == 1 ? "entry" : "entries"
         return "\(count) \(word)"
@@ -457,11 +467,11 @@ private struct AskStructuredResultView: View {
 
     private func transactionSubtitle(_ row: [String: AnalysisValue]) -> String {
         var parts: [String] = []
-        let category = textValue(row["category"])
+        let category = SpendingAnswerFormatter.textValue(row["category"])
         if !category.isEmpty { parts.append(category) }
-        let account = textValue(row["account"])
+        let account = SpendingAnswerFormatter.textValue(row["account"])
         if !account.isEmpty { parts.append(account) }
-        let rawDate = textValue(row["reporting_date"])
+        let rawDate = SpendingAnswerFormatter.textValue(row["reporting_date"])
         if let parsed = ReportingDate(iso8601: rawDate) {
             parts.append(shortDayLabel(parsed, today: today))
         } else if !rawDate.isEmpty {
@@ -471,22 +481,12 @@ private struct AskStructuredResultView: View {
     }
 
     private func breakdownValue(_ row: [String: AnalysisValue]) -> String {
-        let currency = textValue(row["currency"])
-        switch spec.measure {
-        case .total:
-            return SpendingAnswerFormatter.formatMoney(cents: intValue(row["total_cents"]), currency: currency)
-        case .average:
-            return SpendingAnswerFormatter.formatMoney(cents: intValue(row["avg_cents"]), currency: currency)
-        default:
-            let count = intValue(row["entry_count"])
-            let word = count == 1 ? "entry" : "entries"
-            return "\(count) \(word)"
-        }
+        SpendingAnswerFormatter.formatMeasureValue(measure: spec.measure, row: row)
     }
 
     private func breakdownSubtitle(_ row: [String: AnalysisValue]) -> String? {
-        let currency = textValue(row["currency"])
-        let count = intValue(row["entry_count"])
+        let currency = SpendingAnswerFormatter.textValue(row["currency"])
+        let count = SpendingAnswerFormatter.intValue(row["entry_count"])
         if spec.measure == .count {
             return currency.isEmpty ? nil : currency
         }
@@ -498,20 +498,11 @@ private struct AskStructuredResultView: View {
     }
 
     private func intValue(_ value: AnalysisValue?) -> Int64 {
-        switch value {
-        case .integer(let i): return i
-        case .real(let d): return Int64(d.rounded())
-        default: return 0
-        }
+        SpendingAnswerFormatter.intValue(value)
     }
 
     private func textValue(_ value: AnalysisValue?) -> String {
-        switch value {
-        case .text(let s): return s
-        case .integer(let i): return String(i)
-        case .real(let d): return String(d)
-        default: return ""
-        }
+        SpendingAnswerFormatter.textValue(value)
     }
 }
 #endif

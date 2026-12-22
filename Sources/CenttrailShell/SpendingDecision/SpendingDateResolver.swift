@@ -35,8 +35,18 @@ public enum SpendingDateResolver {
         options: [.caseInsensitive]
     )
 
+    private static let bareDurationRegex = try! NSRegularExpression(
+        pattern: "\\b\(numberTokenPattern)\\s+(day|days|week|weeks)\\b",
+        options: [.caseInsensitive]
+    )
+
     private static let lastWeekRegex = try! NSRegularExpression(
         pattern: "\\b(?:last|past)\\s+week\\b",
+        options: [.caseInsensitive]
+    )
+
+    private static let bareWeekRegex = try! NSRegularExpression(
+        pattern: "^\\s*(?:a\\s+)?week\\s*$",
         options: [.caseInsensitive]
     )
 
@@ -78,7 +88,8 @@ public enum SpendingDateResolver {
     public static func resolvePeriod(
         periodType: SpendingPeriodType,
         question: String,
-        today: ReportingDate
+        today: ReportingDate,
+        allowBareDuration: Bool = false
     ) -> SpendingPeriod? {
         switch periodType {
         case .thisMonth:
@@ -111,6 +122,15 @@ public enum SpendingDateResolver {
                 let unit = nsQuestion.substring(with: match.range(at: 2)).lowercased()
                 days = unit.hasPrefix("week") ? count * 7 : count
             } else if lastWeekRegex.firstMatch(in: question, range: fullRange) != nil {
+                days = 7
+            } else if allowBareDuration,
+                      let match = bareDurationRegex.firstMatch(in: question, range: fullRange) {
+                let countToken = nsQuestion.substring(with: match.range(at: 1))
+                guard let count = parseNumberToken(countToken) else { return nil }
+                let unit = nsQuestion.substring(with: match.range(at: 2)).lowercased()
+                days = unit.hasPrefix("week") ? count * 7 : count
+            } else if allowBareDuration,
+                      bareWeekRegex.firstMatch(in: question, range: fullRange) != nil {
                 days = 7
             } else {
                 return nil

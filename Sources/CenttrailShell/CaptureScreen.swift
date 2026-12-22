@@ -380,7 +380,13 @@ private struct AppTabShell: View {
     init(model: CaptureModel) {
         self.model = model
         #if os(macOS)
-        _askViewModel = StateObject(wrappedValue: AskViewModel(ledger: model.ledger, today: model.today))
+        let fallbackToday = model.today
+        _askViewModel = StateObject(
+            wrappedValue: AskViewModel(
+                ledger: model.ledger,
+                todayProvider: { civilDate(Date(), calendar: .current) ?? fallbackToday }
+            )
+        )
         #endif
     }
 
@@ -391,7 +397,7 @@ private struct AppTabShell: View {
             }
             #if os(macOS)
             Tab("Ask", systemImage: "bubble.left.and.text.bubble.right") {
-                AskScreen(viewModel: askViewModel, today: model.today)
+                AskScreen(viewModel: askViewModel, fallbackToday: model.today)
             }
             #endif
             Tab("Settings", systemImage: "gearshape") {

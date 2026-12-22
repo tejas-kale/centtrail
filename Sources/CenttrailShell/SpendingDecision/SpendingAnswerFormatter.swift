@@ -92,7 +92,7 @@ public enum SpendingAnswerFormatter {
         return parts.joined(separator: " ")
     }
 
-    private static func intValue(_ value: AnalysisValue?) -> Int64 {
+    static func intValue(_ value: AnalysisValue?) -> Int64 {
         switch value {
         case .integer(let i): return i
         case .real(let d): return Int64(d.rounded())
@@ -100,12 +100,26 @@ public enum SpendingAnswerFormatter {
         }
     }
 
-    private static func textValue(_ value: AnalysisValue?) -> String {
+    static func textValue(_ value: AnalysisValue?) -> String {
         switch value {
         case .text(let s): return s
         case .integer(let i): return String(i)
         case .real(let d): return String(d)
         default: return ""
+        }
+    }
+
+    static func formatMeasureValue(measure: SpendingMeasure, row: [String: AnalysisValue]) -> String {
+        let currency = textValue(row["currency"])
+        switch measure {
+        case .total:
+            return formatMoney(cents: intValue(row["total_cents"]), currency: currency)
+        case .average:
+            return formatMoney(cents: intValue(row["avg_cents"]), currency: currency)
+        default:
+            let count = intValue(row["entry_count"])
+            let word = count == 1 ? "entry" : "entries"
+            return "\(count) \(word)"
         }
     }
 

@@ -676,7 +676,63 @@ struct SpendingDecisionTests {
             // Turn 2 pass 1 must include Lidl in payee candidates and prior context in state.
             #expect(requests[2].contains("Lidl"))
             #expect(requests[2].contains("How much did I spend at Lidl in November?"))
+            // Never leak transaction amounts or entry dates from previous answers to the bridge.
+            for payload in requests {
+                #expect(!payload.contains("33.00"))
+                #expect(!payload.contains("18.50"))
+                #expect(!payload.contains("2026-11-05"))
+                #expect(!payload.contains("2026-12-10"))
+            }
         }
+    }
+
+    @Test func pipelineDateClarificationAcceptsBareDurationReply() async throws {
+        let today = try #require(ReportingDate(iso8601: "2026-12-15"))
+        let meta = SpendingLedgerMetadata(
+            categories: ["Supermarket"],
+            payees: [PayeeShortlistInfo(name: "Lidl")],
+            accounts: ["N26"]
+        )
+
+        let client = DecisionBridgeClient(transport: { _, _, _, body, _ in
+            let text = String(decoding: body ?? Data(), as: UTF8.self)
+            if text.contains("spec_matches") {
+                return Self.jsonResponse([
+                    "model": "test",
+                    "answers": [
+                        "spec_matches": ["type": "noul", "value": true, "probabilities": ["yes": 0.94, "no": 0.06]],
+                    ],
+                ])
+            }
+            return Self.jsonResponse([
+                "model": "test",
+                "answers": [
+                    "answerable": ["type": "noul", "value": true, "probabilities": ["yes": 0.95, "no": 0.05]],
+                    "measure": ["type": "choice", "value": "total", "probabilities": ["total": 0.92, "count": 0.08]],
+                    "group_by": ["type": "choice", "value": "none", "probabilities": ["none": 0.95, "category": 0.05]],
+                    "period_type": ["type": "choice", "value": "last_n_days", "probabilities": ["last_n_days": 0.92, "this_month": 0.08]],
+                    "currency": ["type": "choice", "value": "both", "probabilities": ["both": 0.90, "EUR": 0.10]],
+                    "category": ["type": "choice", "value": "none", "probabilities": ["none": 0.90, "Supermarket": 0.10]],
+                    "payee": ["type": "choice", "value": "Lidl", "probabilities": ["Lidl": 0.92, "none": 0.08]],
+                ],
+            ])
+        })
+
+        let pipeline = SpendingDecisionPipeline(client: client)
+        let turn1 = try await pipeline.ask("How much at Lidl recently?", metadata: meta, today: today, execute: false)
+        #expect(turn1.status == .followUp)
+        #expect(turn1.followUp?.contains("number of days") == true)
+
+        let turn2 = try await pipeline.ask(
+            "3 days",
+            metadata: meta,
+            today: today,
+            execute: false,
+            context: turn1.updatedContext
+        )
+        #expect(turn2.status == .answered)
+        #expect(turn2.spec?.period == SpendingPeriod(start: "2026-12-13", end: "2026-12-15"))
+        #expect(turn2.spec?.filters.payee == ["Lidl"])
     }
 
     @Test func pipelineClarificationReplyResolvesPendingQuestion() async throws {
@@ -860,6 +916,74 @@ struct SpendingDecisionTests {
         #expect(viewModel.messages.count == 2)
         #expect(viewModel.messages[1].isError == true)
         #expect(viewModel.messages[1].text == "Decision bridge is not running on this Mac.")
+    }
+
+    @MainActor
+    @Test func askViewModelResolvesCurrentDatePerSubmission() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let ledger = try Ledger.open(at: directory.appendingPathComponent("ledger.sqlite"))
+        let n26 = try #require(try ledger.accounts().first { $0.name == "N26" })
+        let supermarket = try #require(try ledger.categories().first { $0.name == "Supermarket" })
+        let nov30 = try #require(ReportingDate(iso8601: "2026-11-30"))
+        let dec01 = try #require(ReportingDate(iso8601: "2026-12-01"))
+        _ = try ledger.record(EntryDraft(
+            amount: Cents(2000),
+            kind: .expense,
+            payee: "Lidl",
+            reportingDate: nov30,
+            categoryID: supermarket.id,
+            accountID: n26.id
+        ))
+        _ = try ledger.record(EntryDraft(
+            amount: Cents(1500),
+            kind: .expense,
+            payee: "Lidl",
+            reportingDate: dec01,
+            categoryID: supermarket.id,
+            accountID: n26.id
+        ))
+
+        final class ClockBox: @unchecked Sendable {
+            var current: ReportingDate
+            init(_ initial: ReportingDate) { current = initial }
+        }
+        let clock = ClockBox(nov30)
+        let client = DecisionBridgeClient(transport: { _, _, _, body, _ in
+            let text = String(decoding: body ?? Data(), as: UTF8.self)
+            if text.contains("spec_matches") {
+                return Self.jsonResponse([
+                    "model": "test",
+                    "answers": [
+                        "spec_matches": ["type": "noul", "value": true, "probabilities": ["yes": 0.94, "no": 0.06]],
+                    ],
+                ])
+            }
+            return Self.jsonResponse([
+                "model": "test",
+                "answers": [
+                    "answerable": ["type": "noul", "value": true, "probabilities": ["yes": 0.96, "no": 0.04]],
+                    "measure": ["type": "choice", "value": "total", "probabilities": ["total": 0.94, "count": 0.06]],
+                    "group_by": ["type": "choice", "value": "none", "probabilities": ["none": 0.95, "category": 0.05]],
+                    "period_type": ["type": "choice", "value": "this_month", "probabilities": ["this_month": 0.92, "last_month": 0.08]],
+                    "currency": ["type": "choice", "value": "both", "probabilities": ["both": 0.90, "EUR": 0.10]],
+                    "category": ["type": "choice", "value": "none", "probabilities": ["none": 0.90, "Supermarket": 0.10]],
+                ],
+            ])
+        })
+
+        let viewModel = AskViewModel(
+            ledger: ledger,
+            todayProvider: { clock.current },
+            pipeline: SpendingDecisionPipeline(client: client)
+        )
+        await viewModel.submit("How much did I spend this month?")
+        #expect(viewModel.messages.last?.text == "You spent €20.00 in November 2026.")
+
+        clock.current = dec01
+        await viewModel.submit("How much did I spend this month?")
+        #expect(viewModel.messages.last?.text == "You spent €15.00 on 1 December 2026.")
     }
 
     // MARK: - BridgeStatusMonitor

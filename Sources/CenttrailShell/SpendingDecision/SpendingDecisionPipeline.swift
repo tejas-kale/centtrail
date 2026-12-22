@@ -268,7 +268,10 @@ public struct SpendingDecisionPipeline: Sendable {
             lines.append("Previous conversation:")
             for turn in recentTurns {
                 lines.append("- User: \(turn.question)")
-                lines.append("- Assistant: \(turn.response)")
+                // Never include formatted ledger answers in bridge prompts; active query metadata is included below.
+                if turn.status != .answered {
+                    lines.append("- Assistant: \(turn.response)")
+                }
             }
         }
         if let activeSpec = context.activeSpec {
@@ -278,6 +281,43 @@ public struct SpendingDecisionPipeline: Sendable {
             lines.append("Pending clarification for original question \"\(pending.originalQuestion)\": \(pending.prompt)")
         }
         return lines
+    }
+
+    private static func makeFollowUpOutcome(
+        from context: SpendingConversationContext,
+        question: String,
+        clarificationOrigin: String,
+        prompt: String,
+        decisions: [String: DecisionAnswer],
+        spec: SpendingQuerySpec? = nil,
+        verification: DecisionAnswer? = nil,
+        tiedDecision: String? = nil,
+        candidates: [String] = []
+    ) -> PipelineOutcome {
+        let pending = SpendingPendingClarification(
+            originalQuestion: clarificationOrigin,
+            prompt: prompt,
+            tiedDecision: tiedDecision,
+            candidates: candidates
+        )
+        return PipelineOutcome(
+            question: question,
+            status: .followUp,
+            spec: spec,
+            decisions: decisions,
+            verification: verification,
+            answer: nil,
+            followUp: prompt,
+            result: nil,
+            updatedContext: nextContext(
+                from: context,
+                question: question,
+                status: .followUp,
+                response: prompt,
+                spec: spec,
+                pendingClarification: pending
+            )
+        )
     }
 
     private static func nextContext(
@@ -388,30 +428,14 @@ public struct SpendingDecisionPipeline: Sendable {
         for name in orderedDecisionKeys + extraKeys {
             guard let ans = answers[name] else { continue }
             if ans.questionType == "choice" && ans.topTwoMargin() < tieMargin {
-                let prompt = Self.formatTieFollowUp(decisionName: name, answer: ans)
-                let candidates = Array(Self.rankedCandidates(for: ans).prefix(2))
-                let pending = SpendingPendingClarification(
-                    originalQuestion: clarificationOrigin,
-                    prompt: prompt,
-                    tiedDecision: name,
-                    candidates: candidates
-                )
-                return PipelineOutcome(
+                return Self.makeFollowUpOutcome(
+                    from: context,
                     question: question,
-                    status: .followUp,
-                    spec: nil,
+                    clarificationOrigin: clarificationOrigin,
+                    prompt: Self.formatTieFollowUp(decisionName: name, answer: ans),
                     decisions: answers,
-                    verification: nil,
-                    answer: nil,
-                    followUp: prompt,
-                    result: nil,
-                    updatedContext: Self.nextContext(
-                        from: context,
-                        question: question,
-                        status: .followUp,
-                        response: prompt,
-                        pendingClarification: pending
-                    )
+                    tiedDecision: name,
+                    candidates: Array(Self.rankedCandidates(for: ans).prefix(2))
                 )
             }
         }
@@ -454,31 +478,21 @@ public struct SpendingDecisionPipeline: Sendable {
                 || !payeesFilter.isEmpty
                 || !accountsFilter.isEmpty
         ) {
-            let prompt = "Monthly budgets are tracked per category for the current month only. Would you like to check this month's budget instead?"
-            let pending = SpendingPendingClarification(
-                originalQuestion: clarificationOrigin,
-                prompt: prompt
-            )
-            return PipelineOutcome(
+            return Self.makeFollowUpOutcome(
+                from: context,
                 question: question,
-                status: .followUp,
-                spec: nil,
-                decisions: answers,
-                verification: nil,
-                answer: nil,
-                followUp: prompt,
-                result: nil,
-                updatedContext: Self.nextContext(
-                    from: context,
-                    question: question,
-                    status: .followUp,
-                    response: prompt,
-                    pendingClarification: pending
-                )
+                clarificationOrigin: clarificationOrigin,
+                prompt: "Monthly budgets are tracked per category for the current month only. Would you like to check this month's budget instead?",
+                decisions: answers
             )
         }
 
-        var periodObj = SpendingDateResolver.resolvePeriod(periodType: periodType, question: question, today: today)
+        var periodObj = SpendingDateResolver.resolvePeriod(
+            periodType: periodType,
+            question: question,
+            today: today,
+            allowBareDuration: context.pendingClarification != nil
+        )
         if periodObj == nil && (periodType == .lastNDays || periodType == .namedMonth) {
             if let pending = context.pendingClarification {
                 periodObj = SpendingDateResolver.resolvePeriod(
@@ -486,33 +500,17 @@ public struct SpendingDecisionPipeline: Sendable {
                     question: pending.originalQuestion,
                     today: today
                 )
-            }
-            if periodObj == nil && context.activePeriodType == periodType {
+            } else if context.activePeriodType == periodType {
                 periodObj = context.activeSpec?.period
             }
         }
         if (periodType == .lastNDays || periodType == .namedMonth) && periodObj == nil {
-            let prompt = "Which specific month or number of days did you want me to check?"
-            let pending = SpendingPendingClarification(
-                originalQuestion: clarificationOrigin,
-                prompt: prompt
-            )
-            return PipelineOutcome(
+            return Self.makeFollowUpOutcome(
+                from: context,
                 question: question,
-                status: .followUp,
-                spec: nil,
-                decisions: answers,
-                verification: nil,
-                answer: nil,
-                followUp: prompt,
-                result: nil,
-                updatedContext: Self.nextContext(
-                    from: context,
-                    question: question,
-                    status: .followUp,
-                    response: prompt,
-                    pendingClarification: pending
-                )
+                clarificationOrigin: clarificationOrigin,
+                prompt: "Which specific month or number of days did you want me to check?",
+                decisions: answers
             )
         }
 
@@ -597,28 +595,14 @@ public struct SpendingDecisionPipeline: Sendable {
         }()
 
         if !isVerified {
-            let prompt = "I'm not sure I understood the exact filter or time period. Could you rephrase your spending question?"
-            let pending = SpendingPendingClarification(
-                originalQuestion: clarificationOrigin,
-                prompt: prompt
-            )
-            return PipelineOutcome(
+            return Self.makeFollowUpOutcome(
+                from: context,
                 question: question,
-                status: .followUp,
-                spec: spec,
+                clarificationOrigin: clarificationOrigin,
+                prompt: "I'm not sure I understood the exact filter or time period. Could you rephrase your spending question?",
                 decisions: answers,
-                verification: verification,
-                answer: nil,
-                followUp: prompt,
-                result: nil,
-                updatedContext: Self.nextContext(
-                    from: context,
-                    question: question,
-                    status: .followUp,
-                    response: prompt,
-                    spec: spec,
-                    pendingClarification: pending
-                )
+                spec: spec,
+                verification: verification
             )
         }
 
